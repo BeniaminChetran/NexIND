@@ -12,6 +12,7 @@ import streamlit as st
 from config import db_cursor
 from repositories.firme_repository import FirmeRepository
 from repositories.masini_repository import MasiniRepository
+from pages.dashboard_notificari_operatori import render_notificari_sesizari_dashboard
 from repositories.necesar_piese_repository import (
     OPTIUNI_PRIORITATE_PIESA,
     OPTIUNI_STATUS_TEREN,
@@ -1498,6 +1499,8 @@ def _ascunde_sectiune_activa():
 
 
 def render_dashboard():
+    render_notificari_sesizari_dashboard()
+
     # 1. Update automat în baza de date o singură dată pe sesiune la intrarea pe pagină
     if not st.session_state.get("dash_auto_sync_done", False):
         try:
