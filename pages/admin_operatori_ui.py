@@ -2,6 +2,7 @@
 # ---- pages/admin_operatori_ui.py
 # -----------------------------------------
 
+import importlib
 import importlib.util
 import os
 import sys
@@ -18,13 +19,25 @@ from config import db_cursor
 
 
 def _incarca_repo_operatori():
+    # 1. Încearcă importul standard din aplicația principală (repositories/operatori_repository.py)
+    try:
+        return importlib.import_module("repositories.operatori_repository")
+    except ModuleNotFoundError:
+        pass
+
+    # 2. Fallback dacă există subfolderul local ModOpApp/repositories/operatori_repository.py
     repo_path = os.path.join(MOD_OP_ROOT, "repositories", "operatori_repository.py")
-    spec = importlib.util.spec_from_file_location("mod_op_operatori_repository", repo_path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Nu s-a putut încărca {repo_path}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    if os.path.isfile(repo_path):
+        spec = importlib.util.spec_from_file_location("mod_op_operatori_repository", repo_path)
+        if spec is not None and spec.loader is not None:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+
+    raise FileNotFoundError(
+        "Nu am găsit 'repositories/operatori_repository.py'. "
+        "Copiază fișierul în folderul 'repositories/' al aplicației principale."
+    )
 
 
 _REPO_MOD = _incarca_repo_operatori()
