@@ -17,15 +17,15 @@ for _p in (APP_ROOT, MOD_OP_ROOT):
 
 from config import db_cursor
 
+DEFAULT_MOD_OP_APP_URL = "https://modopapp-innnlsk9vmuatsw9gjfd86.streamlit.app"
+
 
 def _incarca_repo_operatori():
-    # 1. Încearcă importul standard din aplicația principală (repositories/operatori_repository.py)
     try:
         return importlib.import_module("repositories.operatori_repository")
     except ModuleNotFoundError:
         pass
 
-    # 2. Fallback dacă există subfolderul local ModOpApp/repositories/operatori_repository.py
     repo_path = os.path.join(MOD_OP_ROOT, "repositories", "operatori_repository.py")
     if os.path.isfile(repo_path):
         spec = importlib.util.spec_from_file_location("mod_op_operatori_repository", repo_path)
@@ -76,6 +76,12 @@ def render_administrare_operatori_si_sesizari() -> None:
         st.warning("Nu există firme definite în baza de date.")
         return
 
+    base_url_op = st.text_input(
+        "🌐 URL aplicație ModOpApp",
+        value=st.session_state.get("admin_mod_op_base_url", DEFAULT_MOD_OP_APP_URL),
+        key="admin_mod_op_base_url",
+    ).strip().rstrip("/")
+
     tab_aloc, tab_ses = st.tabs(["⚙️ Alocare Firmă & Mașini", "📩 Sesizări & Răspunsuri Birou"])
 
     with tab_aloc:
@@ -114,7 +120,7 @@ def render_administrare_operatori_si_sesizari() -> None:
                 )
             with c2:
                 telefon = st.text_input(
-                    "Telefon",
+                    "Telefon (folosit și la conectarea rapidă) *",
                     value=str(op_existent.get("telefon") or "") if op_existent else "",
                     placeholder="ex: 0722123456",
                 )
@@ -174,10 +180,12 @@ def render_administrare_operatori_si_sesizari() -> None:
                             "activ": activ,
                         }
                     )
+                    link_personal = f"{base_url_op}/?op={saved_id}"
                     st.success(f"Alocarea a fost salvată (ID operator #{saved_id}).")
+                    st.code(link_personal, language="text")
 
         st.markdown("---")
-        st.markdown("#### Operatori activi configurați")
+        st.markdown("#### Operatori activi configurați & Link-uri directe")
         if operatori:
             st.dataframe(
                 [
@@ -189,7 +197,7 @@ def render_administrare_operatori_si_sesizari() -> None:
                         "Mașini alocate": "Toate mașinile firmei"
                         if not o.get("masini_alocate_ids")
                         else f"{len(o['masini_alocate_ids'])} mașini",
-                        "PIN": "Da" if o.get("cod_acces") else "Nu",
+                        "Link direct operator": f"{base_url_op}/?op={o['id']}",
                     }
                     for o in operatori
                 ],
