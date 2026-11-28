@@ -2,6 +2,7 @@
 # ---- pages/admin_operatori_ui.py
 # -----------------------------------------
 
+import importlib.util
 import os
 import sys
 import streamlit as st
@@ -9,16 +10,27 @@ import streamlit as st
 APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 MOD_OP_ROOT = os.path.join(APP_ROOT, "ModOpApp")
 
-for path in (APP_ROOT, MOD_OP_ROOT):
-    if os.path.isdir(path) and path not in sys.path:
-        sys.path.insert(0, path)
+for _p in (APP_ROOT, MOD_OP_ROOT):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from config import db_cursor
-from repositories.operatori_repository import (
-    OPTIUNI_STATUS_SESIZARE,
-    OperatoriRepository,
-    SesizariOperatoriRepository,
-)
+
+
+def _incarca_repo_operatori():
+    repo_path = os.path.join(MOD_OP_ROOT, "repositories", "operatori_repository.py")
+    spec = importlib.util.spec_from_file_location("mod_op_operatori_repository", repo_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Nu s-a putut încărca {repo_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_REPO_MOD = _incarca_repo_operatori()
+OPTIUNI_STATUS_SESIZARE = _REPO_MOD.OPTIUNI_STATUS_SESIZARE
+OperatoriRepository = _REPO_MOD.OperatoriRepository
+SesizariOperatoriRepository = _REPO_MOD.SesizariOperatoriRepository
 
 
 def _get_firme_lista() -> list[dict]:
@@ -32,7 +44,7 @@ def _get_masini_by_firma(firma_id: int) -> list[dict]:
     with db_cursor() as cur:
         cur.execute(
             """
-            SELECT id, denumire, COALESCE(serie, '') AS serie, COALESCE(stare_operare, 'Funcțională') AS stare_operare
+            SELECT id, denumire, COALESCE(serie, '') AS serie
             FROM masini
             WHERE firma_id = %s
             ORDER BY denumire ASC
