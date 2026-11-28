@@ -1,0 +1,220 @@
+# -----------------------------------------
+# ---- pages/admin_operatori_ui.py
+# -----------------------------------------
+
+import os
+import sys
+import streamlit as st
+
+APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+MOD_OP_ROOT = os.path.join(APP_ROOT, "ModOpApp")
+
+for path in (APP_ROOT, MOD_OP_ROOT):
+    if os.path.isdir(path) and path not in sys.path:
+        sys.path.insert(0, path)
+
+from config import db_cursor
+from repositories.operatori_repository import (
+    OPTIUNI_STATUS_SESIZARE,
+    OperatoriRepository,
+    SesizariOperatoriRepository,
+)
+
+
+def _get_firme_lista() -> list[dict]:
+    with db_cursor() as cur:
+        cur.execute("SELECT id, nume_firma FROM firme ORDER BY nume_firma ASC")
+        rows = cur.fetchall() or []
+    return [dict(r) if not isinstance(r, dict) else r for r in rows]
+
+
+def _get_masini_by_firma(firma_id: int) -> list[dict]:
+    with db_cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, denumire, COALESCE(serie, '') AS serie, COALESCE(stare_operare, 'Funcțională') AS stare_operare
+            FROM masini
+            WHERE firma_id = %s
+            ORDER BY denumire ASC
+            """,
+            (int(firma_id),),
+        )
+        rows = cur.fetchall() or []
+    return [dict(r) if not isinstance(r, dict) else r for r in rows]
+
+
+def render_administrare_operatori_si_sesizari() -> None:
+    st.subheader("👷 Operatori, Alocări Mașini & Sesizări Teren")
+
+    firme = _get_firme_lista()
+    if not firme:
+        st.warning("Nu există firme definite în baza de date.")
+        return
+
+    tab_aloc, tab_ses = st.tabs(["⚙️ Alocare Firmă & Mașini", "📩 Sesizări & Răspunsuri Birou"])
+
+    with tab_aloc:
+        operatori = OperatoriRepository.get_operatori_activi()
+        op_optiuni = ["➕ Operator nou"] + [
+            f"#{o['id']} — {o['nume']} ({o['firma_nume']})" for o in operatori
+        ]
+        sel_op = st.selectbox(
+            "Alege operatorul pentru editare sau adaugă unul nou",
+            options=op_optiuni,
+            key="admin_op_sel_operator",
+        )
+
+        op_existent = None
+        if sel_op != "➕ Operator nou":
+            op_id_num = int(sel_op.split("—")[0].replace("#", "").strip())
+            op_existent = next((o for o in operatori if int(o["id"]) == op_id_num), None)
+
+        firma_map = {f"{f['nume_firma']} (#{f['id']})": int(f["id"]) for f in firme}
+        firma_lbl_list = list(firma_map.keys())
+        firma_id_map_inv = {v: k for k, v in firma_map.items()}
+
+        firma_default_lbl = (
+            firma_id_map_inv.get(int(op_existent["firma_id"]), firma_lbl_list[0])
+            if op_existent
+            else firma_lbl_list[0]
+        )
+
+        with st.form("form_alocare_operator_birou"):
+            c1, c2 = st.columns(2)
+            with c1:
+                nume = st.text_input(
+                    "Nume operator *",
+                    value=str(op_existent.get("nume") or "") if op_existent else "",
+                    placeholder="ex: Ion Popescu",
+                )
+            with c2:
+                telefon = st.text_input(
+                    "Telefon",
+                    value=str(op_existent.get("telefon") or "") if op_existent else "",
+                    placeholder="ex: 0722123456",
+                )
+
+            c3, c4 = st.columns(2)
+            with c3:
+                firma_sel_lbl = st.selectbox(
+                    "Firmă alocată *",
+                    options=firma_lbl_list,
+                    index=firma_lbl_list.index(firma_default_lbl),
+                )
+            with c4:
+                cod_acces = st.text_input(
+                    "Cod acces / PIN (opțional)",
+                    value=str(op_existent.get("cod_acces") or "") if op_existent else "",
+                    placeholder="lasă gol dacă nu ceri PIN",
+                )
+
+            firma_id_sel = firma_map[firma_sel_lbl]
+            masini_firma = _get_masini_by_firma(firma_id_sel)
+            masina_lbl_to_id = {
+                (f"{m['denumire']} ({m['serie']})" if str(m.get("serie") or "").strip() else str(m["denumire"])): int(m["id"])
+                for m in masini_firma
+            }
+            masina_id_to_lbl = {v: k for k, v in masina_lbl_to_id.items()}
+
+            alocate_curente_ids = op_existent.get("masini_alocate_ids", []) if op_existent else []
+            default_masini_lbl = [
+                masina_id_to_lbl[mid] for mid in alocate_curente_ids if mid in masina_id_to_lbl
+            ]
+
+            masini_selectate_lbl = st.multiselect(
+                "Mașini alocate operatorului (gol = toate mașinile firmei)",
+                options=list(masina_lbl_to_id.keys()),
+                default=default_masini_lbl,
+            )
+
+            activ = st.checkbox(
+                "Operator activ",
+                value=bool(op_existent.get("activ", True)) if op_existent else True,
+            )
+
+            salveaza = st.form_submit_button("💾 Salvează alocarea", type="primary", use_container_width=True)
+            if salveaza:
+                if not str(nume or "").strip():
+                    st.error("Completează numele operatorului.")
+                else:
+                    masini_ids_finale = [masina_lbl_to_id[lbl] for lbl in masini_selectate_lbl]
+                    saved_id = OperatoriRepository.upsert_operator(
+                        {
+                            "id": int(op_existent["id"]) if op_existent else None,
+                            "nume": nume.strip(),
+                            "telefon": telefon.strip(),
+                            "cod_acces": cod_acces.strip(),
+                            "firma_id": firma_id_sel,
+                            "masini_alocate_ids": masini_ids_finale,
+                            "activ": activ,
+                        }
+                    )
+                    st.success(f"Alocarea a fost salvată (ID operator #{saved_id}).")
+
+        st.markdown("---")
+        st.markdown("#### Operatori activi configurați")
+        if operatori:
+            st.dataframe(
+                [
+                    {
+                        "ID": o["id"],
+                        "Nume": o["nume"],
+                        "Firmă": o["firma_nume"],
+                        "Telefon": o["telefon"],
+                        "Mașini alocate": "Toate mașinile firmei"
+                        if not o.get("masini_alocate_ids")
+                        else f"{len(o['masini_alocate_ids'])} mașini",
+                        "PIN": "Da" if o.get("cod_acces") else "Nu",
+                    }
+                    for o in operatori
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.info("Nu există încă operatori activi.")
+
+    with tab_ses:
+        sesizari = SesizariOperatoriRepository.get_sesizari_recente(limit=50)
+        if not sesizari:
+            st.info("Nu există sesizări trimise de operatori.")
+            return
+
+        for s in sesizari:
+            header = (
+                f"#{s['id']} • {s['firma_nume']} — {s['masina_nume']} • "
+                f"Operator: {s['operator_nume']} • {s['status_sesizare']} ({s['grad_urgenta']})"
+            )
+            with st.expander(header, expanded=(s.get("status_sesizare") == "Nouă")):
+                st.write(f"**Stare mașină raportată:** {s.get('stare_masina')}")
+                if s.get("cod_eroare"):
+                    st.write(f"**Cod eroare:** `{s['cod_eroare']}`")
+                st.write(f"**Manifestare:** {s.get('manifestare')}")
+                if s.get("cerere_explicatii"):
+                    st.info(f"**Cerere explicații operator:** {s['cerere_explicatii']}")
+
+                with st.form(f"form_rasp_ses_{s['id']}"):
+                    rasp = st.text_area(
+                        "Răspuns / Instrucțiuni birou",
+                        value=str(s.get("raspuns_birou") or ""),
+                        key=f"txt_rasp_{s['id']}",
+                    )
+                    status_curent = str(s.get("status_sesizare") or "Nouă")
+                    idx_st = (
+                        list(OPTIUNI_STATUS_SESIZARE).index(status_curent)
+                        if status_curent in OPTIUNI_STATUS_SESIZARE
+                        else 0
+                    )
+                    status_nou = st.selectbox(
+                        "Status sesizare",
+                        options=list(OPTIUNI_STATUS_SESIZARE),
+                        index=idx_st,
+                        key=f"sel_st_{s['id']}",
+                    )
+                    if st.form_submit_button("Trimite răspuns", type="primary"):
+                        SesizariOperatoriRepository.raspunde_la_sesizare(
+                            sesizare_id=int(s["id"]),
+                            raspuns_birou=rasp,
+                            status_nou=status_nou,
+                        )
+                        st.success("Răspunsul a fost salvat.")

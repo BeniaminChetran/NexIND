@@ -1,6 +1,6 @@
-# ------------------------------
+# -----------------------------------------
 # ---- app.py (Meniu 2 Niveluri)
-# ------------------------------
+# -----------------------------------------
 
 import base64
 import importlib
@@ -244,6 +244,7 @@ MENIU_STRUCTURA = {
     "🔐 SistemAdmin": {
         "🔑 Deblocare": ("__local__", "render_deblocare"),
         "⚙️ Setări": ("pages.setari", "render_setari"),
+        "👷 Operatori & Sesizări": ("pages.admin_operatori_ui", "render_administrare_operatori_si_sesizari"),
     },
 }
 
