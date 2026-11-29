@@ -154,7 +154,6 @@ def _log_off():
 
 
 def _asigura_autentificare_sesiune() -> bool:
-    """Cere autentificarea o singură dată pe sesiune (sau după Log off)."""
     if st.session_state.get("sesiune_logata", False):
         st.session_state["is_unlocked"] = True
         st.session_state["preturi_deblocate"] = True
@@ -167,7 +166,7 @@ def _asigura_autentificare_sesiune() -> bool:
         st.session_state["preturi_deblocate"] = True
         return True
 
-    st.title("🛠️ NexInd CMMS Dashboard")
+    st.title("🛠️ NexInd CMMS")
     st.caption("Autentificare unică pe sesiune. Rămâi conectat până apeși **Log off**.")
 
     with st.form("form_login_sesiune_unica", clear_on_submit=True):
@@ -229,8 +228,8 @@ def render_deblocare():
 
 MENIU_STRUCTURA = {
     "📈 0. DashBoard": {
-        "📊 Indicatori & Analiză": ("pages.dashboard", "render_dashboard"),
         "✅ De făcut & Teren": ("pages.de_facut", "render_de_facut"),
+        "📊 Indicatori & Analiză": ("pages.dashboard", "render_dashboard"),
     },
     "🚨 1. Diagnostic & Documentație": {
         "🛠️ Asistent Defecte": ("pages.asistent_defecte", "render_page"),
@@ -270,7 +269,7 @@ if not _asigura_autentificare_sesiune():
 
 c_title, c_logout = st.columns([5.2, 0.8], vertical_alignment="center")
 with c_title:
-    st.title("🛠️ NexInd CMMS Dashboard")
+    st.title("🛠️ NexInd CMMS")
 with c_logout:
     st.button("🚪 Log off", use_container_width=True, key="btn_app_log_off", on_click=_log_off)
 

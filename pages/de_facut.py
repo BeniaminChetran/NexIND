@@ -10,6 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from config import db_cursor
+from pages.dashboard_notificari_operatori import render_notificari_sesizari_dashboard
 from repositories.firme_repository import FirmeRepository
 from repositories.masini_repository import MasiniRepository
 from repositories.necesar_piese_repository import (
@@ -33,9 +34,15 @@ from repositories.taskuri_vizita_repository import (
     normalizeaza_stare_task_vizita,
 )
 
-# Compatibilitate @st.fragment și st.rerun(scope="app") indiferent de versiunea Streamlit
 _fragment = getattr(st, "fragment", None) or getattr(st, "experimental_fragment", None) or (lambda fn: fn)
 _RERUN_SUPPORTS_SCOPE = "scope" in inspect.signature(st.rerun).parameters
+
+OPTIUNI_DESTINATIE_BIROU = [
+    "Rămâne la Task-uri",
+    "Trimite la Piese / Comandă",
+    "Trimite la Ofertă Client",
+    "Trimite la Intervenție / Raport",
+]
 
 try:
     from repositories.furnizori_repository import FurnizoriRepository
@@ -73,7 +80,6 @@ except Exception:
 # ---------------------------------------------------------
 
 def _rerun_app(toast_msg: str | None = None) -> None:
-    """Forțează rerun la nivel de aplicație (inclusiv din interiorul unui @st.fragment)."""
     if toast_msg:
         st.session_state["df_toast_msg"] = toast_msg
     if _RERUN_SUPPORTS_SCOPE:
@@ -161,15 +167,10 @@ def _parse_json_list(raw_val) -> list:
 
 
 # ---------------------------------------------------------
-# DATA ACCESS & REPOSITORY ADAPTERS (SQL IZOLAT DE UI)
+# DATA ACCESS & REPOSITORY ADAPTERS
 # ---------------------------------------------------------
 
 class _DeFacutDataAdapter:
-    """
-    Izolează operațiile SQL care nu au încă metodă dedicată în repository-uri.
-    Poate fi mutat direct în repository-urile corespunzătoare fără a atinge UI-ul.
-    """
-
     @staticmethod
     def fetch_reparatii_electronice_recente(limit: int = 500) -> list[dict]:
         try:
@@ -541,10 +542,6 @@ def _salveaza_modificari_piese(
     col_prio: str,
     col_status: str,
 ) -> tuple[int, list[str]]:
-    """
-    Salvează modificările de prioritate și status comandă din orice data_editor de piese.
-    Returnează (nr_modificate, lista_erori).
-    """
     meta_map = {}
     orig_status_map = {}
     orig_prio_map = {}
@@ -676,7 +673,6 @@ def _colecteaza_piese_necesare(link_gdrive_global: str = "") -> list[dict]:
         "anulată", "anulata",
     }
 
-    # 1. Teren / Necesar
     for np_row in _obtine_necesar_piese_cached():
         den_np = str(np_row.get("denumire_piesa") or "").strip()
         if not den_np:
@@ -780,14 +776,12 @@ def _colecteaza_piese_necesare(link_gdrive_global: str = "") -> list[dict]:
                     "Raport": f"{prefix_raport}#{r.get('id')}",
                 })
 
-    # 2. Reparații Mașini
     if hasattr(ReparatiiRepository, "get_recente_pentru_piese"):
         rapoarte = ReparatiiRepository.get_recente_pentru_piese(limit=500) or []
     else:
         rapoarte = ReparatiiRepository.get_all() or []
     _adauga_din_rapoarte(rapoarte, "reparatii", "Mașini", "")
 
-    # 3. Reparații Electronice
     fise_el = _DeFacutDataAdapter.fetch_reparatii_electronice_recente(limit=500)
     _adauga_din_rapoarte(fise_el, "reparatii_electronice", "Electronică", "EL ")
 
@@ -810,169 +804,109 @@ def _colecteaza_piese_necesare(link_gdrive_global: str = "") -> list[dict]:
     return randuri
 
 
-# ---------------------------------------------------------
-# SECȚIUNEA 1: PRIVIRE DE ANSAMBLU (CU EDITARE PIESE PRIORITARE)
-# ---------------------------------------------------------
+def _aplica_rutare_birou(task_row: dict, destinatie: str, stare_noua: str, text_complet: str) -> None:
+    tid = int(task_row["id"])
+    firma_n = str(task_row.get("firma") or "").strip() or "Client general"
+    fid = _to_int_or_none(task_row.get("firma_id"))
+    masina_n = str(task_row.get("masina") or "").strip() or "-- Fără mașină (opțional) --"
+    mid = _to_int_or_none(task_row.get("masina_id"))
 
-def render_privire_ansamblu_de_facut(piese_rows: list[dict], taskuri: list[dict]):
-    taskuri_urgente = [t for t in taskuri if t.get("stare") == "Urgent"]
-    taskuri_active = [t for t in taskuri if t.get("stare") != "Finalizat"]
+    try:
+        TaskuriVizitaRepository.update(
+            tid,
+            text_complet,
+            stare_noua,
+            de_facut_pana_la=task_row.get("de_facut_pana_la"),
+            ora_limita=task_row.get("ora_limita"),
+        )
+    except TypeError:
+        TaskuriVizitaRepository.update(tid, text_complet, stare_noua, de_facut_pana_la=task_row.get("de_facut_pana_la"))
 
-    piese_urgente = [
-        p for p in piese_rows
-        if p.get("Stare Piesă") == "Urgent" and p.get("Status Comandă") not in ("Comandată", "Anulată")
-    ]
-    piese_de_comandat = [p for p in piese_rows if p.get("Status Comandă") == "De comandat"]
-    piese_de_ofertat = [p for p in piese_rows if p.get("Status Comandă") == "De ofertat"]
-    piese_de_cautat = [p for p in piese_rows if p.get("Status Comandă") == "De căutat"]
-
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("🚨 Task-uri Urgente", len(taskuri_urgente), delta=f"{len(taskuri_active)} active")
-    m2.metric("🔥 Piese Urgente", len(piese_urgente))
-    m3.metric("🛒 De comandat", len(piese_de_comandat))
-    m4.metric("💶 De ofertat", len(piese_de_ofertat))
-    m5.metric("🔎 De căutat", len(piese_de_cautat))
-
-    c_ov1, c_ov2 = st.columns(2, gap="medium")
-    with c_ov1:
-        st.markdown("##### 🚨 Task-uri Urgente (Vizite Clienți)")
-        if taskuri_urgente:
-            for t in taskuri_urgente[:8]:
-                termen_txt = formateaza_termen_complet(t.get("de_facut_pana_la"), t.get("ora_limita"))
-                este_fin = t.get("stare") == "Finalizat"
-                strike_style = "text-decoration:line-through;opacity:0.65;" if este_fin else ""
-                st.markdown(
-                    f"""
-                    <div style="background:#FEF2F2;border-left:5px solid #DC2626;padding:8px 12px;margin-bottom:6px;border-radius:4px;{strike_style}">
-                        <div style="color:#B91C1C;font-size:1.08rem;font-weight:700;">
-                            🚨 {t.get('firma') or '-'} {f"• {t.get('masina')}" if t.get('masina') else ""}
-                        </div>
-                        <div style="color:#7F1D1D;font-size:1.02rem;margin-top:2px;">{t.get('note_vizita') or ''}</div>
-                        <div style="color:#991B1B;font-size:0.92rem;margin-top:2px;">⏰ Până la: <b>{termen_txt}</b></div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-        else:
-            st.success("✅ Niciun task urgent în așteptare.")
-
-    with c_ov2:
-        st.markdown("##### 🔥 Piese Prioritare (Urgent / De ofertat / De căutat)")
-        piese_active_ord = [
-            p for p in piese_rows
-            if p.get("Stare Piesă") == "Urgent" or p.get("Status Comandă") in ("De comandat", "De ofertat", "De căutat")
-        ][:12]
-
-        if piese_active_ord:
-            df_po = pd.DataFrame([
+    if destinatie == "Trimite la Piese / Comandă":
+        NecesarPieseRepository.noteaza_piesa_pe_teren(
+            firma_client=firma_n,
+            firma_id=fid,
+            denumire_piesa=text_complet[:120],
+            cantitate=1.0,
+            masina=masina_n,
+            cod_producator="",
+            prioritate_piesa="Urgent" if stare_noua == "Urgent" else "Normal",
+            status_comanda="De căutat",
+            observatii=text_complet,
+        )
+        _goleste_cache_piese_si_rfq()
+    elif destinatie == "Trimite la Ofertă Client" and _HAS_CERERI_REPO and CereriOfertaRepository is not None:
+        CereriOfertaRepository.creeaza_cerere(
+            firma_nume=firma_n,
+            firma_id=fid,
+            masina_nume=masina_n,
+            masina_id=mid,
+            termen_raspuns=datetime.date.today() + datetime.timedelta(days=2),
+            observatii=text_complet,
+            linii_piese=[
                 {
-                    "_row_id": int(p["_row_id"]),
-                    "Prioritate": normalizeaza_prioritate_piesa(p.get("Stare Piesă")),
-                    "Status": _normalizeaza_stare_comanda(p.get("Status Comandă")),
-                    "Piesă": p.get("Piesă"),
-                    "Cant.": p.get("Cantitate"),
-                    "Firmă": p.get("Firmă") or "-",
-                    "Doc GDrive": p.get("Doc GDrive") if str(p.get("Doc GDrive") or "").startswith(("http://", "https://")) else None,
+                    "piesa_id": None,
+                    "denumire_piesa": text_complet[:120],
+                    "cod_producator": "",
+                    "piese_inlocuitoare": "",
+                    "cantitate": 1.0,
+                    "pret_unitar": 0.0,
+                    "moneda": "EUR",
+                    "termen_livrare_zile": "",
                 }
-                for p in piese_active_ord
-            ])
+            ],
+            furnizori_selectati=[],
+        )
+        _goleste_cache_piese_si_rfq()
+    elif destinatie == "Trimite la Intervenție / Raport":
+        st.session_state["nav_categorie_principala"] = "🛠️ 2. Execuție & Rapoarte"
+        st.session_state["nav_submeniu_activ"] = "📝 Intervenții"
+        st.session_state["interventie_prefill_firma"] = firma_n
+        st.session_state["interventie_prefill_masina"] = "" if masina_n.startswith("--") else masina_n
+        st.session_state["interventie_prefill_descriere"] = text_complet
 
-            ver_po = st.session_state.get("df_editor_piese_prio_ver", 0)
-            edited_po = st.data_editor(
-                df_po,
-                key=f"df_editor_piese_prioritare_v{ver_po}",
-                hide_index=True,
-                num_rows="fixed",
-                use_container_width=True,
-                disabled=["_row_id", "Piesă", "Cant.", "Firmă", "Doc GDrive"],
-                column_config={
-                    "_row_id": None,
-                    "Prioritate": st.column_config.SelectboxColumn(
-                        "Prioritate",
-                        options=OPTIUNI_PRIORITATE_PIESA,
-                        required=True,
-                        width="small",
-                    ),
-                    "Status": st.column_config.SelectboxColumn(
-                        "Status",
-                        options=OPTIUNI_STARE_COMANDA,
-                        required=True,
-                        width="medium",
-                    ),
-                    "Piesă": st.column_config.TextColumn("Piesă", width="medium"),
-                    "Cant.": st.column_config.NumberColumn("Cant.", format="%.2f", width="small"),
-                    "Firmă": st.column_config.TextColumn("Firmă", width="small"),
-                    "Doc GDrive": st.column_config.LinkColumn("Doc GDrive", display_text="📂 GDrive", width="small"),
-                },
-            )
-
-            if st.button("💾 Salvează Piese Prioritare", type="primary", key="btn_df_save_piese_prioritare"):
-                nr_mod_po, erori_po = _salveaza_modificari_piese(
-                    df_orig_rows=piese_active_ord,
-                    edited_df=edited_po,
-                    col_prio="Prioritate",
-                    col_status="Status",
-                )
-                if nr_mod_po > 0:
-                    _goleste_cache_piese_si_rfq()
-                    st.session_state["df_editor_stare_piese_ver"] = st.session_state.get("df_editor_stare_piese_ver", 0) + 1
-
-                if erori_po:
-                    st.error("⚠️ Au apărut erori la salvare:\n" + "\n".join(erori_po))
-                elif nr_mod_po == 0:
-                    st.info("ℹ️ Nu există modificări nesalvate la piesele prioritare.")
-                else:
-                    st.session_state["df_editor_piese_prio_ver"] = ver_po + 1
-                    _rerun_app(f"✅ Actualizate {nr_mod_po} piese prioritare.")
-        else:
-            st.success("✅ Nicio piesă în așteptare.")
+    _goleste_cache_taskuri()
 
 
 # ---------------------------------------------------------
-# SECȚIUNEA 2: NOTIȚE & TASK-URI VIZITĂ
+# SECȚIUNEA 1: TASK-URI URGENTE & CERERI OPERATORI LA VEDERE
 # ---------------------------------------------------------
 
-def _on_nota_firma_change():
-    st.session_state["df_nota_masina_sel"] = "-- Fără mașină (opțional) --"
+def render_taskuri_urgente_si_operatori(taskuri: list[dict]):
+    try:
+        render_notificari_sesizari_dashboard()
+    except Exception as exc:
+        st.caption(f"ℹ️ Notificările operatorilor nu sunt disponibile momentan ({exc}).")
 
+    taskuri_urgente = [t for t in taskuri if t.get("stare") == "Urgent"]
+    st.subheader("🚨 Task-uri Urgente")
 
-def _randeaza_lista_carduri_taskuri(task_list: list[dict], nivel: str):
-    if nivel == "urgent":
-        bg, border, text_col, badge = "#FEF2F2", "#DC2626", "#991B1B", "🚨 URGENT"
-    elif nivel == "finalizat":
-        bg, border, text_col, badge = "#F3F4F6", "#6B7280", "#4B5563", "✅ FINALIZAT"
-    else:
-        bg, border, text_col, badge = "#FEF9C3", "#D97706", "#854D0E", "🟡 NORMAL"
+    if not taskuri_urgente:
+        st.success("✅ Niciun task urgent în așteptare.")
+        return
 
-    for t in task_list:
+    for t in taskuri_urgente:
         tid = int(t["id"])
-        termen_str = formateaza_termen_complet(t.get("de_facut_pana_la"), t.get("ora_limita"))
-        masina_str = f" — <i>{t.get('masina')}</i>" if t.get("masina") else ""
-        este_fin = t.get("stare") == "Finalizat"
-        nota_css = "text-decoration:line-through;opacity:0.75;" if este_fin else ""
+        termen_txt = formateaza_termen_complet(t.get("de_facut_pana_la"), t.get("ora_limita"))
+        masina_txt = f" • {t.get('masina')}" if t.get("masina") else ""
 
-        c_card, c_done, c_del = st.columns([6.2, 1.1, 0.9], vertical_alignment="center")
-        with c_card:
+        c_txt, c_done = st.columns([5.8, 1.2], vertical_alignment="center")
+        with c_txt:
             st.markdown(
                 f"""
-                <div style="background:{bg};border-left:5px solid {border};padding:10px 14px;border-radius:6px;margin-bottom:6px;">
-                    <div style="color:{text_col};font-size:1.05rem;font-weight:700;{nota_css}">
-                        {badge} • {t.get('firma') or '-'}{masina_str}
+                <div style="background:#FEF2F2;border-left:5px solid #DC2626;padding:10px 14px;margin-bottom:6px;border-radius:6px;">
+                    <div style="color:#B91C1C;font-size:1.05rem;font-weight:700;">
+                        🚨 {t.get('firma') or '-'}{masina_txt} • ⏰ Până la: <b>{termen_txt}</b>
                     </div>
-                    <div style="color:{text_col};font-size:1.0rem;margin-top:4px;{nota_css}">
+                    <div style="color:#7F1D1D;font-size:1.0rem;margin-top:4px;">
                         {t.get('note_vizita') or ''}
-                    </div>
-                    <div style="color:{text_col};font-size:0.86rem;opacity:0.9;margin-top:4px;">
-                        📅 Vizită: {str(t.get('data_vizita') or '')[:10]} &nbsp;|&nbsp;
-                        ⏰ Termen: <b>{termen_str}</b> &nbsp;|&nbsp;
-                        Stare: <b>{t.get('stare')}</b>
                     </div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
         with c_done:
-            if not este_fin and st.button("✅ Completed", key=f"btn_done_task_{nivel}_{tid}", use_container_width=True):
+            if st.button("✅ Rezolvat", key=f"btn_urg_done_{tid}", use_container_width=True):
                 if hasattr(TaskuriVizitaRepository, "mark_completed"):
                     TaskuriVizitaRepository.mark_completed(tid)
                 else:
@@ -983,216 +917,16 @@ def _randeaza_lista_carduri_taskuri(task_list: list[dict], nivel: str):
                         de_facut_pana_la=t.get("de_facut_pana_la"),
                     )
                 _goleste_cache_taskuri()
-                _rerun_app("✅ Task marcat ca Finalizat.")
-        with c_del:
-            if st.button("🗑️ Șterge", key=f"btn_del_task_{nivel}_{tid}", use_container_width=True):
-                TaskuriVizitaRepository.delete(tid)
-                _goleste_cache_taskuri()
-                _rerun_app("🗑️ Task șters.")
-
-
-def render_notite_vizita_de_facut(taskuri: list[dict]):
-    with st.expander("📋 Notițe & Task-uri Vizită Client", expanded=True):
-        firme_nume, nume_to_id = _obtine_harta_firme_cached()
-        masini_all = _obtine_masini_cached()
-
-        if not firme_nume:
-            st.warning("⚠️ Nu există firme înregistrate în baza de date.")
-        else:
-            cf1, cf2 = st.columns([1.5, 1.5])
-            with cf1:
-                firma_viz = st.selectbox(
-                    "Firmă (Client) *",
-                    options=firme_nume,
-                    key="df_nota_firma_sel",
-                    on_change=_on_nota_firma_change,
-                )
-            fid_viz = nume_to_id.get(firma_viz)
-            masini_firma_v = [
-                str(m.get("denumire") or "").strip()
-                for m in masini_all
-                if str(m.get("denumire") or "").strip() and (fid_viz is None or m.get("firma_id") == fid_viz)
-            ]
-            opt_masini_viz = ["-- Fără mașină (opțional) --"] + list(dict.fromkeys(masini_firma_v))
-            cur_mas_viz = st.session_state.get("df_nota_masina_sel", "-- Fără mașină (opțional) --")
-            idx_mas_viz = opt_masini_viz.index(cur_mas_viz) if cur_mas_viz in opt_masini_viz else 0
-
-            with cf2:
-                masina_viz = st.selectbox(
-                    "Mașină (opțional)",
-                    options=opt_masini_viz,
-                    index=idx_mas_viz,
-                    key="df_nota_masina_sel",
-                )
-
-            with st.form("form_adauga_notita_vizita_df", clear_on_submit=True):
-                cn1, cn2, cn3, cn4 = st.columns([1.15, 1.25, 1.0, 1.3], vertical_alignment="bottom")
-                with cn1:
-                    data_viz = st.date_input("Data vizitei *", value=datetime.date.today())
-                with cn2:
-                    de_facut_pana = st.date_input(
-                        "De făcut până la *",
-                        value=datetime.date.today() + datetime.timedelta(days=3),
-                    )
-                with cn3:
-                    ora_limita_inp = st.time_input("Ora due date", value=datetime.time(17, 0))
-                with cn4:
-                    stare_viz = st.selectbox("Stare *", options=OPTIUNI_STARE_TASK_VIZITA, index=0)
-
-                note_viz = st.text_area(
-                    "Note de vizită *",
-                    placeholder="ex: De verificat senzor presiune linie 2, de proiectat suport motor...",
-                    height=110,
-                )
-                salveaza_nota = st.form_submit_button("💾 Salvează Notița", type="primary")
-
-            if salveaza_nota:
-                try:
-                    try:
-                        TaskuriVizitaRepository.insert(
-                            data_vizita=data_viz,
-                            de_facut_pana_la=de_facut_pana,
-                            ora_limita=ora_limita_inp,
-                            firma=firma_viz,
-                            firma_id=fid_viz,
-                            masina=masina_viz,
-                            note_vizita=note_viz,
-                            stare=stare_viz,
-                        )
-                    except TypeError:
-                        TaskuriVizitaRepository.insert(
-                            data_vizita=data_viz,
-                            de_facut_pana_la=de_facut_pana,
-                            firma=firma_viz,
-                            firma_id=fid_viz,
-                            masina=masina_viz,
-                            note_vizita=note_viz,
-                            stare=stare_viz,
-                        )
-                    _goleste_cache_taskuri()
-                    _rerun_app(f"✅ Notiță salvată pentru {firma_viz} ({stare_viz}).")
-                except ValueError as ve:
-                    st.error(f"⚠️ {ve}")
-
-        st.markdown("---")
-        if not taskuri:
-            st.info("Nu există notițe sau task-uri de vizită înregistrate.")
-            return
-
-        taskuri_urgente = [t for t in taskuri if t.get("stare") == "Urgent"]
-        taskuri_normale = [t for t in taskuri if t.get("stare") not in ("Urgent", "Finalizat")]
-        taskuri_finalizate = [t for t in taskuri if t.get("stare") == "Finalizat"]
-
-        st.markdown("#### 🚨 Task-uri Urgente")
-        if taskuri_urgente:
-            _randeaza_lista_carduri_taskuri(taskuri_urgente, nivel="urgent")
-        else:
-            st.caption("Nu există task-uri urgente active.")
-
-        st.markdown("#### 🟡 Task-uri Nivel Normal")
-        if taskuri_normale:
-            _randeaza_lista_carduri_taskuri(taskuri_normale, nivel="normal")
-        else:
-            st.caption("Nu există task-uri normale active.")
-
-        if taskuri_finalizate:
-            with st.expander(f"✅ Task-uri Finalizate ({len(taskuri_finalizate)})", expanded=False):
-                _randeaza_lista_carduri_taskuri(taskuri_finalizate, nivel="finalizat")
-
-        with st.expander("✏️ Editare Rapidă în Tabel", expanded=False):
-            df_t_init = pd.DataFrame([
-                {
-                    "id": int(r["id"]),
-                    "Data": str(r["data_vizita"])[:10],
-                    "De făcut până la": r["de_facut_pana_la"] if pd.notna(r["de_facut_pana_la"]) else None,
-                    "Ora limită": formateaza_ora_limita(r.get("ora_limita")),
-                    "Stare": normalizeaza_stare_task_vizita(r["stare"]),
-                    "Firmă": str(r["firma"]),
-                    "Mașină": str(r.get("masina") or "-"),
-                    "Note de vizită": str(r["note_vizita"]),
-                    "Completed": r["stare"] == "Finalizat",
-                    "Șterge": False,
-                }
-                for r in taskuri
-            ])
-
-            ver_task_ed = st.session_state.get("df_editor_taskuri_ver", 0)
-            editor_task_key = f"df_editor_taskuri_v{ver_task_ed}"
-
-            edited_t = st.data_editor(
-                df_t_init,
-                key=editor_task_key,
-                hide_index=True,
-                num_rows="fixed",
-                use_container_width=True,
-                disabled=["id", "Data", "Firmă", "Mașină"],
-                column_config={
-                    "id": None,
-                    "Data": st.column_config.TextColumn("Data", width="small"),
-                    "De făcut până la": st.column_config.DateColumn("De făcut până la", width="small"),
-                    "Ora limită": st.column_config.TextColumn("Ora (HH:MM)", width="small"),
-                    "Stare": st.column_config.SelectboxColumn("Stare", options=OPTIUNI_STARE_TASK_VIZITA, required=True, width="medium"),
-                    "Firmă": st.column_config.TextColumn("Firmă", width="medium"),
-                    "Mașină": st.column_config.TextColumn("Mașină", width="medium"),
-                    "Note de vizită": st.column_config.TextColumn("Note de vizită", width="large", required=True),
-                    "Completed": st.column_config.CheckboxColumn("✅ Completed", default=False, width="small"),
-                    "Șterge": st.column_config.CheckboxColumn("🗑️ Șterge", default=False, width="small"),
-                },
-            )
-
-            if st.button("💾 Salvează Modificările din Tabel", type="primary", key="btn_df_save_taskuri"):
-                orig_t_map = {int(r["id"]): r for _, r in df_t_init.iterrows()}
-                nr_mod_t = 0
-                nr_del_t = 0
-
-                for _, row in edited_t.iterrows():
-                    tid = int(row["id"])
-                    if bool(row.get("Șterge", False)):
-                        TaskuriVizitaRepository.delete(tid)
-                        nr_del_t += 1
-                        continue
-
-                    orig = orig_t_map.get(tid)
-                    if orig is None:
-                        continue
-
-                    nota_noua = str(row.get("Note de vizită") or "").strip()
-                    stare_noua = "Finalizat" if bool(row.get("Completed", False)) else normalizeaza_stare_task_vizita(row.get("Stare"))
-                    termen_raw = row.get("De făcut până la")
-                    termen_nou = termen_raw if isinstance(termen_raw, datetime.date) else None
-                    termen_vechi = orig["De făcut până la"] if isinstance(orig["De făcut până la"], datetime.date) else None
-                    ora_noua = formateaza_ora_limita(row.get("Ora limită"))
-                    ora_veche = formateaza_ora_limita(orig.get("Ora limită"))
-
-                    if (
-                        nota_noua != str(orig["Note de vizită"]).strip()
-                        or stare_noua != normalizeaza_stare_task_vizita(orig["Stare"])
-                        or termen_nou != termen_vechi
-                        or ora_noua != ora_veche
-                    ) and nota_noua:
-                        try:
-                            TaskuriVizitaRepository.update(
-                                tid,
-                                nota_noua,
-                                stare_noua,
-                                de_facut_pana_la=termen_nou,
-                                ora_limita=ora_noua,
-                            )
-                        except TypeError:
-                            TaskuriVizitaRepository.update(tid, nota_noua, stare_noua, de_facut_pana_la=termen_nou)
-                        nr_mod_t += 1
-
-                if nr_mod_t == 0 and nr_del_t == 0:
-                    st.info("ℹ️ Nu există modificări nesalvate la notițe.")
-                else:
-                    st.session_state["df_editor_taskuri_ver"] = ver_task_ed + 1
-                    _goleste_cache_taskuri()
-                    _rerun_app(f"✅ Actualizate: {nr_mod_t} modificate, {nr_del_t} șterse.")
+                _rerun_app("✅ Task urgent marcat ca Finalizat.")
 
 
 # ---------------------------------------------------------
-# SECȚIUNEA 3: NOTARE RAPIDĂ PIESE PE TEREN (FRAGMENT)
+# SECȚIUNEA 2: INTRODUCERE RAPIDĂ NOTIȚĂ & PIESĂ CLIENT
 # ---------------------------------------------------------
+
+def _on_nota_firma_change():
+    st.session_state["df_nota_masina_sel"] = "-- Fără mașină (opțional) --"
+
 
 def _on_teren_firma_change():
     st.session_state["df_teren_masina_sel"] = "-- Fără mașină (opțional) --"
@@ -1291,17 +1025,17 @@ def _fragment_notare_rapida_teren():
                 key="df_teren_cant_num",
             )
         with c_t4:
-            prioritate_teren = st.selectbox("Stare piesă *", options=OPTIUNI_PRIORITATE_PIESA, key="df_teren_prio_sel")
+            prioritate_teren = st.selectbox("Prioritate *", options=OPTIUNI_PRIORITATE_PIESA, key="df_teren_prio_sel")
         with c_t5:
             status_teren = st.selectbox("Status Comandă *", options=OPTIUNI_STATUS_TEREN, key="df_teren_status_sel")
 
         obs_teren = st.text_area(
             "Observații / detalii notate la client (opțional)",
             placeholder="ex: cerută la vizită, verificare ofertă...",
-            height=85,
+            height=80,
             key="df_teren_obs_txt",
         )
-        salveaza_teren = st.form_submit_button("➕ Notează Piesa pentru Comandă", type="primary")
+        salveaza_teren = st.form_submit_button("➕ Notează Piesa", type="primary")
 
     if salveaza_teren:
         try:
@@ -1324,13 +1058,215 @@ def _fragment_notare_rapida_teren():
             st.error(f"⚠️ {ve}")
 
 
-def render_notare_rapida_teren():
-    with st.expander("📝 Notare Rapidă Piese pe Teren (Client obligatoriu • Mașină opțională)", expanded=False):
+def render_introducere_rapida(taskuri: list[dict]):
+    firme_nume, nume_to_id = _obtine_harta_firme_cached()
+    masini_all = _obtine_masini_cached()
+
+    with st.expander("➕ Notiță / Task Rapid", expanded=True):
+        if not firme_nume:
+            st.warning("⚠️ Nu există firme înregistrate în baza de date.")
+        else:
+            cf1, cf2 = st.columns([1.5, 1.5])
+            with cf1:
+                firma_viz = st.selectbox(
+                    "Firmă (Client) *",
+                    options=firme_nume,
+                    key="df_nota_firma_sel",
+                    on_change=_on_nota_firma_change,
+                )
+            fid_viz = nume_to_id.get(firma_viz)
+            masini_firma_v = [
+                str(m.get("denumire") or "").strip()
+                for m in masini_all
+                if str(m.get("denumire") or "").strip() and (fid_viz is None or m.get("firma_id") == fid_viz)
+            ]
+            opt_masini_viz = ["-- Fără mașină (opțional) --"] + list(dict.fromkeys(masini_firma_v))
+            cur_mas_viz = st.session_state.get("df_nota_masina_sel", "-- Fără mașină (opțional) --")
+            idx_mas_viz = opt_masini_viz.index(cur_mas_viz) if cur_mas_viz in opt_masini_viz else 0
+
+            with cf2:
+                masina_viz = st.selectbox(
+                    "Mașină (opțional)",
+                    options=opt_masini_viz,
+                    index=idx_mas_viz,
+                    key="df_nota_masina_sel",
+                )
+
+            with st.form("form_adauga_notita_vizita_df", clear_on_submit=True):
+                cn1, cn2, cn3, cn4 = st.columns([1.15, 1.25, 1.0, 1.3], vertical_alignment="bottom")
+                with cn1:
+                    data_viz = st.date_input("Data vizitei *", value=datetime.date.today())
+                with cn2:
+                    de_facut_pana = st.date_input(
+                        "De făcut până la *",
+                        value=datetime.date.today() + datetime.timedelta(days=3),
+                    )
+                with cn3:
+                    ora_limita_inp = st.time_input("Ora due date", value=datetime.time(17, 0))
+                with cn4:
+                    stare_viz = st.selectbox("Stare *", options=OPTIUNI_STARE_TASK_VIZITA, index=0)
+
+                note_viz = st.text_area(
+                    "Note / Task *",
+                    placeholder="ex: De verificat senzor presiune linie 2, detalii la birou...",
+                    height=100,
+                )
+                salveaza_nota = st.form_submit_button("💾 Salvează Notița", type="primary")
+
+            if salveaza_nota:
+                try:
+                    try:
+                        TaskuriVizitaRepository.insert(
+                            data_vizita=data_viz,
+                            de_facut_pana_la=de_facut_pana,
+                            ora_limita=ora_limita_inp,
+                            firma=firma_viz,
+                            firma_id=fid_viz,
+                            masina=masina_viz,
+                            note_vizita=note_viz,
+                            stare=stare_viz,
+                        )
+                    except TypeError:
+                        TaskuriVizitaRepository.insert(
+                            data_vizita=data_viz,
+                            de_facut_pana_la=de_facut_pana,
+                            firma=firma_viz,
+                            firma_id=fid_viz,
+                            masina=masina_viz,
+                            note_vizita=note_viz,
+                            stare=stare_viz,
+                        )
+                    _goleste_cache_taskuri()
+                    _rerun_app(f"✅ Notiță salvată pentru {firma_viz} ({stare_viz}).")
+                except ValueError as ve:
+                    st.error(f"⚠️ {ve}")
+
+        normale_active = [t for t in taskuri if t.get("stare") not in ("Urgent", "Finalizat")]
+        if normale_active:
+            st.caption(f"🟡 Task-uri / notițe active în lucru: **{len(normale_active)}** (revizuire completă în tab-ul **📥 Revizuire la Birou**).")
+
+    with st.expander("📝 Notare Rapidă Piesă de la Client", expanded=False):
         _fragment_notare_rapida_teren()
 
 
 # ---------------------------------------------------------
-# SECȚIUNEA 4: TABEL PIESE DE COMANDAT (FRAGMENT)
+# SECȚIUNEA 3: TAB REVIZUIRE LA BIROU (LISTE CU MEMO COMPLET)
+# ---------------------------------------------------------
+
+def _randeaza_carduri_revizuire_birou(task_list: list[dict], prefix_grp: str):
+    for t in task_list:
+        tid = int(t["id"])
+        termen_str = formateaza_termen_complet(t.get("de_facut_pana_la"), t.get("ora_limita"))
+        masina_str = f" • {t.get('masina')}" if t.get("masina") else ""
+        stare_act = normalizeaza_stare_task_vizita(t.get("stare"))
+        nota_init = str(t.get("note_vizita") or "")
+
+        with st.container(border=True):
+            st.markdown(
+                f"**{t.get('firma') or 'Fără firmă'}**{masina_str} • "
+                f"Data: `{str(t.get('data_vizita') or '')[:10]}` • "
+                f"Termen: **`{termen_str}`** • Stare curentă: **`{stare_act}`**"
+            )
+            nota_edit = st.text_area(
+                "Text complet notiță / task",
+                value=nota_init,
+                height=130,
+                key=f"birou_memo_{prefix_grp}_{tid}",
+            )
+
+            c_st, c_dest, c_save, c_del = st.columns([1.5, 1.8, 1.2, 0.8], vertical_alignment="bottom")
+            with c_st:
+                idx_st = OPTIUNI_STARE_TASK_VIZITA.index(stare_act) if stare_act in OPTIUNI_STARE_TASK_VIZITA else 0
+                stare_noua = st.selectbox(
+                    "Stare nouă",
+                    options=OPTIUNI_STARE_TASK_VIZITA,
+                    index=idx_st,
+                    key=f"birou_stare_{prefix_grp}_{tid}",
+                )
+            with c_dest:
+                dest_noua = st.selectbox(
+                    "Trimite / Rutare",
+                    options=OPTIUNI_DESTINATIE_BIROU,
+                    key=f"birou_dest_{prefix_grp}_{tid}",
+                )
+            with c_save:
+                if st.button("💾 Aplică", key=f"birou_save_{prefix_grp}_{tid}", type="primary", use_container_width=True):
+                    text_final = str(nota_edit or "").strip()
+                    if not text_final:
+                        st.error("⚠️ Textul notiței nu poate fi gol.")
+                    else:
+                        _aplica_rutare_birou(t, dest_noua, stare_noua, text_final)
+                        _rerun_app(f"✅ Actualizat #{tid} ({stare_noua} • {dest_noua}).")
+            with c_del:
+                if st.button("🗑️", key=f"birou_del_{prefix_grp}_{tid}", help="Șterge notița", use_container_width=True):
+                    TaskuriVizitaRepository.delete(tid)
+                    _goleste_cache_taskuri()
+                    _rerun_app("🗑️ Notiță ștearsă.")
+
+
+def render_revizuire_birou_taskuri(taskuri: list[dict]):
+    st.subheader("📥 Revizuire la Birou — Notițe & Task-uri (Text Complet)")
+    st.caption("Vezi toată nota într-un câmp mare, îi schimbi starea și decizi unde o trimiți după întoarcerea de pe teren.")
+
+    if not taskuri:
+        st.info("Nu există notițe sau task-uri de revizuit.")
+        return
+
+    firme_disp = ["Toate firmele"] + sorted({
+        str(t.get("firma") or "").strip() for t in taskuri if str(t.get("firma") or "").strip()
+    })
+    cf1, cf2, cf3 = st.columns([1.4, 1.4, 1.6])
+    with cf1:
+        sel_firma = st.selectbox("Firmă", options=firme_disp, key="birou_filtru_firma")
+    with cf2:
+        sel_stare = st.selectbox(
+            "Stare",
+            options=["Active (fără Finalizat)", "Toate"] + OPTIUNI_STARE_TASK_VIZITA,
+            key="birou_filtru_stare",
+        )
+    with cf3:
+        cautare = st.text_input("Caută în text / firmă / utilaj", placeholder="cuvânt cheie...", key="birou_cautare").strip().lower()
+
+    filtrate = []
+    for t in taskuri:
+        fn = str(t.get("firma") or "").strip()
+        mn = str(t.get("masina") or "").strip()
+        nt = str(t.get("note_vizita") or "")
+        st_t = normalizeaza_stare_task_vizita(t.get("stare"))
+
+        if sel_firma != "Toate firmele" and fn != sel_firma:
+            continue
+        if sel_stare == "Active (fără Finalizat)" and st_t == "Finalizat":
+            continue
+        if sel_stare not in ("Active (fără Finalizat)", "Toate") and st_t != sel_stare:
+            continue
+        if cautare and cautare not in nt.lower() and cautare not in fn.lower() and cautare not in mn.lower():
+            continue
+        filtrate.append(t)
+
+    if not filtrate:
+        st.info("Nu există notițe pentru filtrele alese.")
+        return
+
+    urg_b = [t for t in filtrate if t.get("stare") == "Urgent"]
+    norm_b = [t for t in filtrate if t.get("stare") not in ("Urgent", "Finalizat")]
+    fin_b = [t for t in filtrate if t.get("stare") == "Finalizat"]
+
+    if urg_b:
+        st.markdown("#### 🚨 Urgente")
+        _randeaza_carduri_revizuire_birou(urg_b, "urg")
+
+    if norm_b:
+        st.markdown("#### 🟡 În lucru / Normale")
+        _randeaza_carduri_revizuire_birou(norm_b, "norm")
+
+    if fin_b:
+        with st.expander(f"✅ Finalizate ({len(fin_b)})", expanded=False):
+            _randeaza_carduri_revizuire_birou(fin_b, "fin")
+
+
+# ---------------------------------------------------------
+# SECȚIUNEA 4: PIESE DE COMANDAT, RFQ & ÎNTREȚINERI
 # ---------------------------------------------------------
 
 @_fragment
@@ -1440,15 +1376,6 @@ def _fragment_tabel_piese_de_comandat(randuri_initiale: list[dict]):
             _rerun_app(f"✅ Stările au fost actualizate pentru {nr_mod} poziții.")
 
 
-def render_tabel_piese_de_comandat(randuri: list[dict]):
-    with st.expander("🛒 Piese De Comandat / Necesare & Furnizori", expanded=False):
-        _fragment_tabel_piese_de_comandat(randuri)
-
-
-# ---------------------------------------------------------
-# SECȚIUNEA 5: CERERI OFERTĂ FURNIZORI - RFQ (FRAGMENT)
-# ---------------------------------------------------------
-
 def _on_rfq_filter_change() -> None:
     st.session_state["df_rfq_main_open"] = True
     st.session_state["df_rfq_tbl_open"] = True
@@ -1471,7 +1398,6 @@ def _fragment_cereri_oferta_furnizori():
     necesar_rows = _obtine_necesar_piese_cached()
     optiuni_piese_cat, detalii_piese_cat = _incarca_optiuni_lookup_piese()
 
-    # 1. CREEAZĂ CERERE DE OFERTĂ CĂTRE FURNIZORI
     sub1_open = _sync_expander_state("df_rfq_sub1_open", "exp_rfq_sub1", False)
     with st.expander("1. Creează Cerere de Ofertă către Furnizori", expanded=sub1_open, key="exp_rfq_sub1"):
         if not firme_nume:
@@ -1587,7 +1513,6 @@ def _fragment_cereri_oferta_furnizori():
                 except ValueError as ve:
                     st.error(f"⚠️ {ve}")
 
-    # 2. TABEL CERERI DE OFERTĂ CĂTRE FURNIZORI
     tbl_open = _sync_expander_state("df_rfq_tbl_open", "exp_rfq_tbl", False)
     with st.expander(f"2. Tabel Cereri de Ofertă către Furnizori ({len(cereri_all)})", expanded=tbl_open, key="exp_rfq_tbl"):
         if not cereri_all:
@@ -1661,7 +1586,6 @@ def _fragment_cereri_oferta_furnizori():
                 ])
                 st.dataframe(df_cer, hide_index=True, use_container_width=True)
 
-    # 3. PRELUARE, ANALIZĂ OFERTE PRIMITE & OFERTĂ CLIENT
     df_lin_edit = pd.DataFrame()
     cer_activa = None
     cid_activa = None
@@ -1697,7 +1621,6 @@ def _fragment_cereri_oferta_furnizori():
             cer_activa = mapa_cereri[sel_cer_lbl]
             cid_activa = int(cer_activa["id"])
 
-            # Curățenie session_state la schimbarea cererii active
             prev_cid = st.session_state.get("_df_rfq_prev_cid")
             if prev_cid is not None and prev_cid != cid_activa:
                 for k_old in list(st.session_state.keys()):
@@ -1726,7 +1649,6 @@ def _fragment_cereri_oferta_furnizori():
                     _goleste_cache_piese_si_rfq()
                     _rerun_app(f"✅ Starea cererii {cer_activa.get('cod_cerere')} -> {nou_st_cer}.")
 
-            # Surse repere
             piese_unice_cerere: dict[str, dict] = {}
             for l in linii_cer:
                 den_u = str(l.get("denumire_piesa") or "").strip()
@@ -1794,11 +1716,7 @@ def _fragment_cereri_oferta_furnizori():
                         key=f"df_rfq_import_all_nec_{cid_activa}",
                         use_container_width=True,
                     ):
-                        furn_implicit = (
-                            str(linii_cer[0].get("furnizor_nume") or "").strip()
-                            if linii_cer
-                            else ""
-                        )
+                        furn_implicit = str(linii_cer[0].get("furnizor_nume") or "").strip() if linii_cer else ""
                         for np_l in repere_lipsa_din_necesar:
                             inloc_l = _extrage_piese_inlocuitoare(np_l)
                             _DeFacutDataAdapter.insert_linie_cerere_rfq(
@@ -1858,10 +1776,7 @@ def _fragment_cereri_oferta_furnizori():
                             options=["-- Scrie manual --"] + furnizori_cunoscuti,
                         )
                     with oa5:
-                        furn_txt_add = st.text_input(
-                            "Sau nume furnizor",
-                            placeholder="ex: Furnizor B",
-                        )
+                        furn_txt_add = st.text_input("Sau nume furnizor", placeholder="ex: Furnizor B")
                     with oa6:
                         cant_add = st.number_input(
                             "Cant.",
@@ -1943,7 +1858,6 @@ def _fragment_cereri_oferta_furnizori():
             )
 
             ver_linii = st.session_state.get(f"df_rfq_linii_ver_{cid_activa}", 0)
-            st.caption("💡 Poți edita prețurile existente și poți adăuga direct rânduri noi jos în tabel pentru alte repere/oferte/furnizori.")
             df_lin_edit = st.data_editor(
                 df_lin_init,
                 key=f"df_rfq_linii_editor_{cid_activa}_v{ver_linii}",
@@ -1968,7 +1882,7 @@ def _fragment_cereri_oferta_furnizori():
             ca_b1, ca_b2 = st.columns(2)
             with ca_b1:
                 if st.button(
-                    "💾 Salvează Ofertele Primite de la Furnizori (+ Task Ofertă Client)",
+                    "💾 Salvează Ofertele Primite de la Furnizori",
                     type="primary",
                     key=f"df_rfq_save_primita_{cid_activa}",
                     use_container_width=True,
@@ -2021,7 +1935,6 @@ def _fragment_cereri_oferta_furnizori():
                             desc_finala += f" [Varianta: {furn_r}]"
 
                         termen = str(r.get("Termen livrare") or "1").strip() or "1"
-
                         randuri_oferta.append({
                             "Ordine": idx_r,
                             "Descriere": desc_finala,
@@ -2055,11 +1968,10 @@ def _fragment_cereri_oferta_furnizori():
                     _goleste_cache_piese_si_rfq()
                     _rerun_app(f"✅ {len(randuri_oferta)} poziții pregătite în Oferte pentru {firma_nume}.")
 
-    # 4. SUBEXPANDER SEPARAT: ANALIZĂ COMPARATIVĂ ÎNTRE FURNIZORI
     comp_open = _sync_expander_state("df_rfq_comp_open", "exp_rfq_comp", False)
     with st.expander("📊 Analiză Comparativă între Furnizori", expanded=comp_open, key="exp_rfq_comp"):
         if cer_activa is None or df_lin_edit.empty:
-            st.info("Selectează o cerere cu oferte în subexpanderul de preluare pentru a vedea comparația între furnizori.")
+            st.info("Selectează o cerere cu oferte pentru a vedea comparația între furnizori.")
         else:
             df_analiza = df_lin_edit[df_lin_edit["Piesă"].fillna("").astype(str).str.strip() != ""].copy()
             if df_analiza.empty:
@@ -2070,12 +1982,6 @@ def _fragment_cereri_oferta_furnizori():
                 df_analiza["Preț Unitar"] = df_analiza["Preț Unitar"].apply(lambda v: _to_float_safe(v, 0.0))
                 df_analiza["Total Linie"] = (df_analiza["Cant."] * df_analiza["Preț Unitar"]).round(2)
 
-                st.caption(f"Cerere analizată: **{cer_activa.get('cod_cerere')}** • Client: **{cer_activa.get('firma_nume')}**")
-
-                nr_fara_pret = int((df_analiza["Preț Unitar"] <= 0).sum())
-                if nr_fara_pret > 0:
-                    st.warning(f"⚠️ {nr_fara_pret} poziții au preț 0.00 (necompletat) și apar la final în comparația pe piesă.")
-
                 rezumat_furn = (
                     df_analiza.groupby(["Furnizor", "Monedă"], as_index=False)
                     .agg(
@@ -2084,49 +1990,23 @@ def _fragment_cereri_oferta_furnizori():
                         Total_Oferta=("Total Linie", "sum"),
                     )
                     .sort_values(by=["Monedă", "Total_Oferta"], ascending=[True, True])
+                    .rename(columns={"Pozitii": "Nr. Poziții", "Pozitii_Cotate": "Cotate (>0)", "Total_Oferta": "Total Ofertă"})
                 )
-                rezumat_furn = rezumat_furn.rename(
-                    columns={"Pozitii": "Nr. Poziții", "Pozitii_Cotate": "Cotate (>0)", "Total_Oferta": "Total Ofertă"}
-                )
-                st.markdown("**1. Total pe Furnizor & Monedă**")
                 st.dataframe(rezumat_furn, hide_index=True, use_container_width=True)
 
-                df_analiza["_fara_pret"] = df_analiza["Preț Unitar"] <= 0
-                comp_pe_piesa = (
-                    df_analiza.sort_values(
-                        by=["Piesă", "Monedă", "_fara_pret", "Preț Unitar"],
-                        ascending=[True, True, True, True],
-                    )[
-                        ["Piesă", "Cod Prod.", "Furnizor", "Piese înlocuitoare", "Cant.", "Preț Unitar", "Monedă", "Total Linie", "Termen livrare", "Selectat Client"]
-                    ]
-                )
-                st.markdown("**2. Comparație detaliată pe fiecare Piesă (ordonată după cel mai mic preț cotat)**")
-                st.dataframe(comp_pe_piesa, hide_index=True, use_container_width=True)
 
+def render_piese_si_rfq_tab(randuri: list[dict]):
+    _fragment_tabel_piese_de_comandat(randuri)
+    if _HAS_CERERI_REPO and CereriOfertaRepository is not None:
+        st.session_state.setdefault("df_rfq_main_open", False)
+        st.session_state.setdefault("df_rfq_sub1_open", False)
+        st.session_state.setdefault("df_rfq_tbl_open", False)
+        st.session_state.setdefault("df_rfq_preluare_open", False)
+        st.session_state.setdefault("df_rfq_comp_open", False)
+        main_open = _sync_expander_state("df_rfq_main_open", "exp_rfq_main", False)
+        with st.expander("📨 Cereri Ofertă Furnizori (RFQ)", expanded=main_open, key="exp_rfq_main"):
+            _fragment_cereri_oferta_furnizori()
 
-def render_cereri_oferta_furnizori_de_facut():
-    if not _HAS_CERERI_REPO or CereriOfertaRepository is None:
-        return
-
-    st.session_state.setdefault("df_rfq_main_open", False)
-    st.session_state.setdefault("df_rfq_sub1_open", False)
-    st.session_state.setdefault("df_rfq_tbl_open", False)
-    st.session_state.setdefault("df_rfq_preluare_open", False)
-    st.session_state.setdefault("df_rfq_comp_open", False)
-
-    main_open = _sync_expander_state("df_rfq_main_open", "exp_rfq_main", False)
-
-    with st.expander(
-        "📨 Cereri Ofertă Furnizori (RFQ) • Analiză Prețuri & Legătură Client / Mașină",
-        expanded=main_open,
-        key="exp_rfq_main",
-    ):
-        _fragment_cereri_oferta_furnizori()
-
-
-# ---------------------------------------------------------
-# SECȚIUNEA 6: ÎNTREȚINERI SCADENTE (FRAGMENT)
-# ---------------------------------------------------------
 
 @_fragment
 def _fragment_memento_intretinere():
@@ -2143,9 +2023,7 @@ def _fragment_memento_intretinere():
     alerta_rows = incarca_memento_intretinere(zile_avans)
     with col_info:
         if alerta_rows:
-            st.warning(
-                f"⏰ Ai **{len(alerta_rows)}** utilaje cu întreținerea scadentă în următoarele **{zile_avans}** zile (sau deja depășite)."
-            )
+            st.warning(f"⏰ Ai **{len(alerta_rows)}** utilaje cu întreținerea scadentă în următoarele **{zile_avans}** zile.")
         else:
             st.success(f"✅ Nicio întreținere scadentă în următoarele **{zile_avans}** zile.")
 
@@ -2163,13 +2041,7 @@ def _fragment_memento_intretinere():
             }
             for r in alerta_rows
         ])
-        df_m = df_m[["Firmă", "Utilaj", "Data scadentă", "Zile rămase", "Status memento"]]
         st.dataframe(df_m, hide_index=True, use_container_width=True)
-
-
-def render_memento_intretinere_de_facut():
-    st.subheader("📅 Întrețineri Scadente")
-    _fragment_memento_intretinere()
 
 
 # ---------------------------------------------------------
@@ -2184,7 +2056,7 @@ def render_de_facut():
 
     col_title, col_refresh, col_perf = st.columns([4.4, 1.0, 0.8], vertical_alignment="center")
     with col_title:
-        st.title("✅ De făcut & Activități Teren")
+        st.title("✅ De făcut & Teren")
     with col_refresh:
         if st.button("🔄 Actualizează", use_container_width=True, key="btn_df_refresh_unic"):
             _goleste_cache_de_facut()
@@ -2192,31 +2064,31 @@ def render_de_facut():
     with col_perf:
         arat_timpi = st.checkbox("⏱️ Timpi", value=False, key="df_show_timings")
 
-    ts_a = time.perf_counter()
     link_gdrive_global = _obtine_link_gdrive_setari()
     taskuri = _obtine_taskuri_cached()
     piese_rows = _colecteaza_piese_necesare(link_gdrive_global)
-    ts_b = time.perf_counter()
 
-    render_privire_ansamblu_de_facut(piese_rows, taskuri)
-    ts_c = time.perf_counter()
-
+    # 1. Prima vedere: Task-uri urgente, cereri operatori și introducere rapidă
+    render_taskuri_urgente_si_operatori(taskuri)
     st.markdown("---")
-    render_notite_vizita_de_facut(taskuri)
-    render_notare_rapida_teren()
-    render_tabel_piese_de_comandat(piese_rows)
-    render_cereri_oferta_furnizori_de_facut()
-    ts_d = time.perf_counter()
+    render_introducere_rapida(taskuri)
 
+    # 2. Tab-uri de lucru la birou și scadențe
     st.markdown("---")
-    render_memento_intretinere_de_facut()
-    ts_e = time.perf_counter()
+    tab_birou, tab_piese, tab_scadente = st.tabs([
+        "📥 Revizuire la Birou",
+        "🛒 Piese & RFQ",
+        "📅 Întrețineri Scadente",
+    ])
+
+    with tab_birou:
+        render_revizuire_birou_taskuri(taskuri)
+
+    with tab_piese:
+        render_piese_si_rfq_tab(piese_rows)
+
+    with tab_scadente:
+        _fragment_memento_intretinere()
 
     if arat_timpi:
-        st.caption(
-            f"⏱️ Date/Cache: {(ts_b - ts_a):.2f}s | "
-            f"Ansamblu: {(ts_c - ts_b):.2f}s | "
-            f"Secțiuni/Formulare: {(ts_d - ts_c):.2f}s | "
-            f"Întrețineri: {(ts_e - ts_d):.2f}s | "
-            f"Total: {(ts_e - t0):.2f}s"
-        )
+        st.caption(f"⏱️ Timp randare pagină: {(time.perf_counter() - t0):.2f}s")
