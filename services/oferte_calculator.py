@@ -1,7 +1,6 @@
-#-------------------------------------------
-#-------services/oferte_calculator.py------
-#-------------------------------------------
-
+# -----------------------------------------
+# ----services/oferte_calculator.py
+# -----------------------------------------
 
 import io
 import json
@@ -15,7 +14,7 @@ import xml.etree.ElementTree as ET
 from PIL import Image
 import pandas as pd
 
-from config.oferte_constants import (
+from services.oferte_constants import (
     CANVAS_INK_THRESHOLD,
     CURS_BNR_HTML_URL,
     CURS_BNR_XML_URL,
@@ -45,7 +44,6 @@ def _to_float_safe(val: Any) -> float | None:
 
 def fetch_curs_bnr_live() -> float | None:
     """Încearcă sursele valutare rapid (timeout scurt) și returnează cursul EUR/RON sau None."""
-    # 1. XML oficial BNR (SSL verificat standard)
     try:
         req = urllib.request.Request(CURS_BNR_XML_URL, headers=HTTP_HEADERS_BROWSER)
         with urllib.request.urlopen(req, timeout=CURS_HTTP_TIMEOUT_SEC) as response:
@@ -56,7 +54,6 @@ def fetch_curs_bnr_live() -> float | None:
     except Exception:
         pass
 
-    # 2. API ECB (Frankfurter) - JSON rapid și stabil
     try:
         req_ecb = urllib.request.Request(CURS_ECB_API_URL, headers=HTTP_HEADERS_BROWSER)
         with urllib.request.urlopen(req_ecb, timeout=CURS_HTTP_TIMEOUT_SEC) as response:
@@ -67,7 +64,6 @@ def fetch_curs_bnr_live() -> float | None:
     except Exception:
         pass
 
-    # 3. Fallback HTML cursbnr.ro (cu context SSL permisiv doar ca ultimă soluție)
     try:
         ctx = ssl._create_unverified_context()
         req_cb = urllib.request.Request(CURS_BNR_HTML_URL, headers=HTTP_HEADERS_BROWSER)
@@ -194,7 +190,6 @@ def calculeaza_oferta(
         disc_linie = _to_float_safe(row.get("Discount (%)"))
         mon = str(row.get("Moneda") or "").strip().upper()
 
-        # Ignorăm rândurile complet goale
         if not desc and cant is None and pret is None:
             continue
 

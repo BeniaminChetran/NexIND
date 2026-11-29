@@ -1,7 +1,6 @@
-# ----------------------------------
-# -------pages/oferte.py--------
-# ----------------------------------
-
+# -----------------------------------------
+# ----pages/oferte.py
+# -----------------------------------------
 
 import binascii
 from datetime import date, datetime
@@ -12,7 +11,22 @@ import streamlit as st
 import streamlit.components.v1 as components
 from streamlit_drawable_canvas import st_canvas
 
-from config.oferte_constants import (
+from repositories.firme_repository import FirmeRepository
+from repositories.masini_repository import MasiniRepository
+from repositories.oferte_repository import OferteRepository
+from repositories.piese_repository import PieseRepository
+from repositories.tarife_repository import TarifeRepository
+from services.oferte_calculator import (
+    calculeaza_oferta,
+    construieste_nume_fisier_oferta,
+    construieste_payload_pdf,
+    extrage_adaos_firma,
+    extrage_semnatura_png_bytes,
+    fetch_curs_bnr_live,
+    parseaza_moneda_um,
+    valideaza_si_calculeaza_piesa,
+)
+from services.oferte_constants import (
     CANVAS_BG_COLOR,
     CANVAS_FILL_COLOR,
     CANVAS_HEIGHT,
@@ -39,21 +53,6 @@ from config.oferte_constants import (
     STATUS_SALVATA,
     STATUS_TRIMISA,
     UM_IMPLICITA,
-)
-from repositories.firme_repository import FirmeRepository
-from repositories.masini_repository import MasiniRepository
-from repositories.oferte_repository import OferteRepository
-from repositories.piese_repository import PieseRepository
-from repositories.tarife_repository import TarifeRepository
-from services.oferte_calculator import (
-    calculeaza_oferta,
-    construieste_nume_fisier_oferta,
-    construieste_payload_pdf,
-    extrage_adaos_firma,
-    extrage_semnatura_png_bytes,
-    fetch_curs_bnr_live,
-    parseaza_moneda_um,
-    valideaza_si_calculeaza_piesa,
 )
 from services.pdf_service import genereaza_pdf_oferta, get_date_firma_mea
 from services.sync_service import salveaza_pdf_oferta_in_gdrive, sync_oferta_in_fundal
@@ -150,7 +149,6 @@ def _sincronizeaza_linii_din_editor() -> list[dict]:
     if not isinstance(state_ed, dict):
         return linii
 
-    # 1. Rânduri modificate
     for idx_str, changes in (state_ed.get("edited_rows") or {}).items():
         try:
             idx = int(idx_str)
@@ -159,7 +157,6 @@ def _sincronizeaza_linii_din_editor() -> list[dict]:
         if 0 <= idx < len(linii) and isinstance(changes, dict):
             linii[idx].update(changes)
 
-    # 2. Rânduri șterse (sortate descrescător pentru indexare corectă)
     deleted_indices = sorted(
         [int(i) for i in (state_ed.get("deleted_rows") or []) if str(i).isdigit()],
         reverse=True,
@@ -168,7 +165,6 @@ def _sincronizeaza_linii_din_editor() -> list[dict]:
         if 0 <= idx < len(linii):
             linii.pop(idx)
 
-    # 3. Rânduri adăugate manual în tabel
     for added_row in state_ed.get("added_rows") or []:
         if isinstance(added_row, dict) and any(v not in (None, "") for v in added_row.values()):
             nou = {col: (0.0 if col == "Discount (%)" else "") for col in COLS_OFERTA}
@@ -359,7 +355,7 @@ def _cb_inchide_pdf() -> None:
 
 def _proceseaza_salvare_si_actiune(
     *,
-    actiune: str,  # "salvare" | "pdf" | "trimitere"
+    actiune: str,
     firma_obj: dict,
     masina_selectata: str,
     data_oferta_str: str,
@@ -584,7 +580,6 @@ def render_oferte() -> None:
             on_click=_cb_actualizeaza_curs_bnr,
         )
 
-    # Afișare notificări centralizate
     msg_info = st.session_state.get("oferta_msg_info")
     if isinstance(msg_info, tuple) and len(msg_info) == 2:
         tip_msg, text_msg = msg_info

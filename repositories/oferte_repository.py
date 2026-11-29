@@ -1,12 +1,13 @@
-#-----------------------------------
-#-----oferte_repository.py----------
-#-----------------------------------
+# -----------------------------------------
+# ----repositories/oferte_repository.py
+# -----------------------------------------
+
 import json
 import re
 from typing import Any
 
 from config import db_cursor
-from config.oferte_constants import ISTORIC_OFERTE_LIMIT, OPT_FARA_MASINA, STATUS_SALVATA
+from services.oferte_constants import ISTORIC_OFERTE_LIMIT, OPT_FARA_MASINA, STATUS_SALVATA
 
 
 def normalizeaza_text_cautare(val: str | None) -> str:
