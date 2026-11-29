@@ -3,8 +3,12 @@
 # -----------------------------------------
 
 import base64
+import hashlib
+import hmac
 import importlib
+import json
 import os
+import time
 import traceback
 
 from dotenv import load_dotenv
@@ -17,6 +21,8 @@ load_dotenv()
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ICON_WIN_PATH = os.path.join(BASE_DIR, "Nexind.ico")
 ICON_ANDROID_PATH = os.path.join(BASE_DIR, "Nexind_android.png")
+SESSION_STORAGE_KEY = "nexind_cmms_auth_token_v1"
+SESSION_TTL_DAYS = 14
 
 
 @st.cache_resource
@@ -137,6 +143,10 @@ def _incarca_handler_pagina(module_path: str, func_name: str):
     return getattr(mod, func_name)
 
 
+# ---------------------------------------------------------
+# PERSISTENȚĂ SESIUNE PE DISPOZITIV (LOCALSTORAGE + URL)
+# ---------------------------------------------------------
+
 def _obtine_parola_sesiune() -> str:
     try:
         from repositories.setari_repository import SetariRepository
@@ -146,14 +156,128 @@ def _obtine_parola_sesiune() -> str:
         return str(os.getenv("DASHBOARD_PASS") or "").strip()
 
 
+def _obtine_cheie_sesiune() -> bytes:
+    secret = str(os.getenv("SESSION_SECRET_KEY") or "").strip()
+    if not secret:
+        parola = _obtine_parola_sesiune()
+        secret = f"nexind-cmms-session-{parola or 'default'}"
+    return secret.encode("utf-8")
+
+
+def _genereaza_token_sesiune(zile_valabilitate: int = SESSION_TTL_DAYS) -> str:
+    payload = {
+        "exp": int(time.time()) + int(zile_valabilitate * 86400),
+        "v": 1,
+    }
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    b64_payload = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    sig = hmac.new(
+        _obtine_cheie_sesiune(),
+        b64_payload.encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"{b64_payload}.{sig}"
+
+
+def _valideaza_token_sesiune(token: str | None) -> bool:
+    if not token or not isinstance(token, str) or "." not in token:
+        return False
+    try:
+        b64_payload, sig = token.split(".", 1)
+        sig_asteptata = hmac.new(
+            _obtine_cheie_sesiune(),
+            b64_payload.encode("ascii"),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(sig, sig_asteptata):
+            return False
+
+        padding = "=" * (-len(b64_payload) % 4)
+        payload_json = base64.urlsafe_b64decode((b64_payload + padding).encode("ascii")).decode("utf-8")
+        payload = json.loads(payload_json)
+        return int(payload.get("exp") or 0) > int(time.time())
+    except Exception:
+        return False
+
+
+def _sincronizeaza_local_storage(token_de_salvat: str | None = None, sterge: bool = False) -> None:
+    """
+    - sterge=True: șterge token-ul din localStorage și curăță parametrul ?s= din URL.
+    - token_de_salvat: salvează token-ul în localStorage și îl pune în URL (?s=...).
+    - ambele False/None: dacă există token în localStorage și lipsește din URL, îl atașează și reîncarcă.
+    """
+    payload_js = json.dumps({
+        "key": SESSION_STORAGE_KEY,
+        "token": token_de_salvat or "",
+        "clear": bool(sterge),
+    })
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            try {{
+                const cfg = {payload_js};
+                const win = window.parent;
+                const url = new URL(win.location.href);
+
+                if (cfg.clear) {{
+                    win.localStorage.removeItem(cfg.key);
+                    if (url.searchParams.has("s")) {{
+                        url.searchParams.delete("s");
+                        win.history.replaceState(null, "", url.toString());
+                    }}
+                    return;
+                }}
+
+                if (cfg.token) {{
+                    win.localStorage.setItem(cfg.key, cfg.token);
+                    if (url.searchParams.get("s") !== cfg.token) {{
+                        url.searchParams.set("s", cfg.token);
+                        win.history.replaceState(null, "", url.toString());
+                    }}
+                    return;
+                }}
+
+                const saved = win.localStorage.getItem(cfg.key);
+                const current = url.searchParams.get("s");
+                if (saved && current !== saved) {{
+                    url.searchParams.set("s", saved);
+                    win.location.replace(url.toString());
+                }}
+            }} catch (e) {{
+                console.warn("NexInd session storage:", e);
+            }}
+        }})();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
 def _log_off():
     st.session_state["sesiune_logata"] = False
     st.session_state["is_unlocked"] = False
     st.session_state["preturi_deblocate"] = False
+    st.session_state["logout_explicit"] = True
+    st.session_state["_pending_clear_local_storage"] = True
+    st.session_state.pop("_pending_save_token", None)
+    try:
+        if "s" in st.query_params:
+            del st.query_params["s"]
+    except Exception:
+        pass
     st.rerun()
 
 
 def _asigura_autentificare_sesiune() -> bool:
+    if st.session_state.pop("_pending_clear_local_storage", False):
+        _sincronizeaza_local_storage(sterge=True)
+
+    pending_token = st.session_state.pop("_pending_save_token", None)
+    if pending_token:
+        _sincronizeaza_local_storage(token_de_salvat=pending_token)
+
     if st.session_state.get("sesiune_logata", False):
         st.session_state["is_unlocked"] = True
         st.session_state["preturi_deblocate"] = True
@@ -166,17 +290,54 @@ def _asigura_autentificare_sesiune() -> bool:
         st.session_state["preturi_deblocate"] = True
         return True
 
+    if not st.session_state.get("logout_explicit", False):
+        token_url = st.query_params.get("s")
+        if _valideaza_token_sesiune(token_url):
+            st.session_state["sesiune_logata"] = True
+            st.session_state["is_unlocked"] = True
+            st.session_state["preturi_deblocate"] = True
+            st.session_state["_pending_save_token"] = token_url
+            return True
+
+        # Dacă token-ul a fost invalid/expirat în URL, îl curățăm
+        if token_url:
+            try:
+                del st.query_params["s"]
+            except Exception:
+                pass
+            _sincronizeaza_local_storage(sterge=True)
+        elif not st.session_state.get("_checked_local_storage_once", False):
+            # Încercăm o singură dată recuperarea automată din localStorage (util când se deschide link-ul scurt)
+            st.session_state["_checked_local_storage_once"] = True
+            _sincronizeaza_local_storage()
+
     st.title("🛠️ NexInd CMMS")
-    st.caption("Autentificare unică pe sesiune. Rămâi conectat până apeși **Log off**.")
+    st.caption(
+        f"Autentificare persistentă pe dispozitiv ({SESSION_TTL_DAYS} zile). "
+        "Rămâi conectat când blochezi ecranul sau bagi aplicația în bară, până la **Log off**."
+    )
 
     with st.form("form_login_sesiune_unica", clear_on_submit=True):
         parola_introdusa = st.text_input("Parolă acces", type="password")
+        tine_minte = st.checkbox(f"Ține-mă conectat pe acest dispozitiv ({SESSION_TTL_DAYS} zile)", value=True)
         submit_login = st.form_submit_button("🔓 Intră în aplicație", type="primary")
         if submit_login:
             if parola_introdusa == parola_salvata:
                 st.session_state["sesiune_logata"] = True
                 st.session_state["is_unlocked"] = True
                 st.session_state["preturi_deblocate"] = True
+                st.session_state["logout_explicit"] = False
+                st.session_state["_checked_local_storage_once"] = False
+
+                if tine_minte:
+                    token_nou = _genereaza_token_sesiune(zile_valabilitate=SESSION_TTL_DAYS)
+                    st.session_state["_pending_save_token"] = token_nou
+                    try:
+                        st.query_params["s"] = token_nou
+                    except Exception:
+                        pass
+                else:
+                    st.session_state["_pending_clear_local_storage"] = True
                 st.rerun()
             else:
                 st.error("❌ Parolă incorectă.")
