@@ -1,5 +1,5 @@
 # -----------------------------------------
-# ---- ModOpApp/repositories/operatori_repository.py
+# ----repositories/operatori_repository.py
 # -----------------------------------------
 
 from datetime import datetime
@@ -398,7 +398,7 @@ class SesizariOperatoriRepository(BaseRepository):
         invalideaza_cache_operatori()
         
 @classmethod
-    def actualizeaza_status_sesizare(
+def actualizeaza_status_sesizare(
         cls,
         sesizare_id: int,
         status_nou: str,
