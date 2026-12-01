@@ -68,6 +68,16 @@ def _get_masini_by_firma(firma_id: int) -> list[dict]:
     return [dict(r) if not isinstance(r, dict) else r for r in rows]
 
 
+def _nume_utilizator_birou_curent() -> str:
+    try:
+        from utils.acces_conturi import get_cont_activ
+
+        cont = get_cont_activ()
+        return str(getattr(cont, "nume", "") or "Birou").strip()
+    except Exception:
+        return "Birou"
+
+
 def render_administrare_operatori_si_sesizari() -> None:
     st.subheader("👷 Operatori, Alocări Mașini & Sesizări Teren")
 
@@ -213,6 +223,8 @@ def render_administrare_operatori_si_sesizari() -> None:
             st.info("Nu există sesizări trimise de operatori.")
             return
 
+        utilizator_curent = _nume_utilizator_birou_curent()
+
         for s in sesizari:
             header = (
                 f"#{s['id']} • {s['firma_nume']} — {s['masina_nume']} • "
@@ -245,9 +257,17 @@ def render_administrare_operatori_si_sesizari() -> None:
                         key=f"sel_st_{s['id']}",
                     )
                     if st.form_submit_button("Trimite răspuns", type="primary"):
-                        SesizariOperatoriRepository.raspunde_la_sesizare(
-                            sesizare_id=int(s["id"]),
-                            raspuns_birou=rasp,
-                            status_nou=status_nou,
-                        )
+                        if status_nou == "Rezolvat":
+                            SesizariOperatoriRepository.rezolva_si_salveaza_in_activitati(
+                                sesizare_id=int(s["id"]),
+                                raspuns_birou=rasp,
+                                utilizator_birou=utilizator_curent,
+                                reactiveaza_masina=True,
+                            )
+                        else:
+                            SesizariOperatoriRepository.raspunde_la_sesizare(
+                                sesizare_id=int(s["id"]),
+                                raspuns_birou=rasp,
+                                status_nou=status_nou,
+                            )
                         st.success("Răspunsul a fost salvat.")

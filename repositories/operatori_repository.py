@@ -1,8 +1,9 @@
 # -----------------------------------------
-# ----repositories/operatori_repository.py
+# ---- repositories/operatori_repository.py
 # -----------------------------------------
 
 from datetime import datetime
+import importlib
 import json
 import logging
 import os
@@ -34,6 +35,12 @@ OPTIUNI_URGENTA_OP = (
     "Ridicat / Critic",
 )
 
+OPTIUNI_STATUS_RAPID_DASHBOARD = (
+    "Preluat",
+    "În așteptare",
+    "Rezolvat",
+)
+
 OPTIUNI_STATUS_SESIZARE = (
     "Nouă",
     "Preluat",
@@ -42,12 +49,6 @@ OPTIUNI_STATUS_SESIZARE = (
     "Răspuns trimis",
     "Preluată în intervenție",
     "Închisă",
-)
-
-OPTIUNI_STATUS_RAPID_DASHBOARD = (
-    "Preluat",
-    "În așteptare",
-    "Rezolvat",
 )
 
 
@@ -132,6 +133,14 @@ def _parse_int_list(val) -> list[int]:
     return list(dict.fromkeys(rezultat))
 
 
+def _obtine_reparatii_repo():
+    try:
+        mod = importlib.import_module("repositories.reparatii_repository")
+        return getattr(mod, "ReparatiiRepository", None)
+    except Exception:
+        return None
+
+
 def invalideaza_cache_operatori() -> None:
     for fn in (
         OperatoriRepository.get_operatori_activi,
@@ -144,6 +153,17 @@ def invalideaza_cache_operatori() -> None:
                 clear_fn()
             except Exception:
                 pass
+
+    rep_repo = _obtine_reparatii_repo()
+    if rep_repo is not None:
+        for attr in ("get_all", "get_recente_pentru_piese"):
+            fn_r = getattr(rep_repo, attr, None)
+            clear_r = getattr(fn_r, "clear", None)
+            if callable(clear_r):
+                try:
+                    clear_r()
+                except Exception:
+                    pass
 
 
 class OperatoriRepository(BaseRepository):
@@ -383,28 +403,12 @@ class SesizariOperatoriRepository(BaseRepository):
         return BaseRepository().fetch_all(query, tuple(params)) or []
 
     @classmethod
-    def raspunde_la_sesizare(cls, sesizare_id: int, raspuns_birou: str, status_nou: str = "Răspuns trimis") -> None:
-        """Apelat din aplicația principală (birou) pentru a răspunde operatorului."""
-        asigura_schema_operatori_once()
-        cls().execute(
-            """
-            UPDATE sesizari_operatori
-            SET raspuns_birou = %s,
-                status_sesizare = %s
-            WHERE id = %s
-            """,
-            (str(raspuns_birou or "").strip(), str(status_nou or "Răspuns trimis").strip(), int(sesizare_id)),
-        )
-        invalideaza_cache_operatori()
-        
-@classmethod
-def actualizeaza_status_sesizare(
+    def actualizeaza_status_sesizare(
         cls,
         sesizare_id: int,
         status_nou: str,
         raspuns_birou: str | None = None,
     ) -> None:
-        """Actualizează rapid statusul sesizării (ex: Preluat, În așteptare, Rezolvat) și opțional răspunsul."""
         asigura_schema_operatori_once()
         status_curat = str(status_nou or "Preluat").strip()
         if raspuns_birou is not None:
@@ -427,3 +431,127 @@ def actualizeaza_status_sesizare(
                 (status_curat, int(sesizare_id)),
             )
         invalideaza_cache_operatori()
+
+    @classmethod
+    def raspunde_la_sesizare(cls, sesizare_id: int, raspuns_birou: str, status_nou: str = "Răspuns trimis") -> None:
+        """Apelat din aplicația principală (birou) pentru a răspunde operatorului."""
+        asigura_schema_operatori_once()
+        cls().execute(
+            """
+            UPDATE sesizari_operatori
+            SET raspuns_birou = %s,
+                status_sesizare = %s
+            WHERE id = %s
+            """,
+            (str(raspuns_birou or "").strip(), str(status_nou or "Răspuns trimis").strip(), int(sesizare_id)),
+        )
+        invalideaza_cache_operatori()
+
+    @classmethod
+    def sterge_sesizare(cls, sesizare_id: int) -> None:
+        """Șterge definitiv o sesizare din tabela sesizari_operatori."""
+        asigura_schema_operatori_once()
+        cls().execute(
+            "DELETE FROM sesizari_operatori WHERE id = %s",
+            (int(sesizare_id),),
+        )
+        invalideaza_cache_operatori()
+
+    @classmethod
+    def rezolva_si_salveaza_in_activitati(
+        cls,
+        sesizare_id: int,
+        raspuns_birou: str = "",
+        utilizator_birou: str = "",
+        reactiveaza_masina: bool = True,
+    ) -> int | None:
+        """Marchează sesizarea ca Rezolvat, o înregistrează în `reparatii` (Istoric) și readuce mașina în stare Funcțională."""
+        asigura_schema_operatori_once()
+        _asigura_coloane_stare_masini()
+
+        sesizare = BaseRepository().fetch_one(
+            """
+            SELECT id, data_creare, operator_id, operator_nume,
+                   firma_id, firma_nume, masina_id, masina_nume,
+                   cod_eroare, manifestare, stare_masina, grad_urgenta,
+                   cerere_explicatii, raspuns_birou, status_sesizare
+            FROM sesizari_operatori
+            WHERE id = %s
+            """,
+            (int(sesizare_id),),
+        )
+        if not sesizare:
+            return None
+
+        nota_finala = str(raspuns_birou or sesizare.get("raspuns_birou") or "").strip()
+        op_nume = str(sesizare.get("operator_nume") or "").strip()
+        utilizator = str(utilizator_birou or "Birou").strip()
+        manifestare = str(sesizare.get("manifestare") or "").strip()
+        cerere_exp = str(sesizare.get("cerere_explicatii") or "").strip()
+        stare_rap = str(sesizare.get("stare_masina") or "").strip()
+        cod_err = str(sesizare.get("cod_eroare") or "").strip() or "Niciunul"
+
+        simptom_complet = manifestare
+        if cerere_exp:
+            simptom_complet = f"{manifestare}\nCerere explicații operator: {cerere_exp}".strip()
+
+        solutie_finala = nota_finala or "Sesizare rezolvată și confirmată de birou."
+        opt_parti = [f"Sesizare #{sesizare['id']}"]
+        if op_nume:
+            opt_parti.append(f"Operator: {op_nume}")
+        if stare_rap:
+            opt_parti.append(f"Stare raportată: {stare_rap}")
+
+        with db_cursor() as cur:
+            cur.execute(
+                """
+                UPDATE sesizari_operatori
+                SET status_sesizare = 'Rezolvat',
+                    raspuns_birou = %s
+                WHERE id = %s
+                """,
+                (nota_finala, int(sesizare_id)),
+            )
+
+            if reactiveaza_masina and sesizare.get("masina_id") is not None:
+                cur.execute(
+                    """
+                    UPDATE masini
+                    SET stare_operare = 'Funcțională',
+                        ultim_defect_raportat = '',
+                        raportat_de = %s,
+                        data_raportare_defect = %s
+                    WHERE id = %s
+                    """,
+                    (
+                        utilizator,
+                        datetime.now(),
+                        int(sesizare["masina_id"]),
+                    ),
+                )
+
+        rep_id_nou = None
+        rep_repo = _obtine_reparatii_repo()
+        if rep_repo is not None:
+            rep_id_nou = rep_repo.insert(
+                {
+                    "firma": str(sesizare.get("firma_nume") or "").strip(),
+                    "masina": str(sesizare.get("masina_nume") or "").strip(),
+                    "subansamblu": "General",
+                    "defect": manifestare,
+                    "cod_eroare": cod_err,
+                    "piese_valide": [],
+                    "titlu_lucrare": f"Sesizare #{sesizare['id']} — {sesizare.get('masina_nume') or 'Intervenție'}",
+                    "simptom": simptom_complet,
+                    "solutie": solutie_finala,
+                    "stare_fin": "Funcțională" if reactiveaza_masina else (stare_rap or "Funcțională"),
+                    "durata_min": 0,
+                    "optimizari": " | ".join(opt_parti),
+                    "tehnician_nume": utilizator,
+                    "verificator_nume": op_nume or "Client",
+                    "tip_interventie": "diagnostic",
+                }
+            )
+
+        invalideaza_cache_operatori()
+        return int(rep_id_nou) if rep_id_nou is not None else None

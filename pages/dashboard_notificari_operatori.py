@@ -33,6 +33,16 @@ def _incarca_repo_operatori():
     return None
 
 
+def _nume_utilizator_birou_curent() -> str:
+    try:
+        from utils.acces_conturi import get_cont_activ
+
+        cont = get_cont_activ()
+        return str(getattr(cont, "nume", "") or "Birou").strip()
+    except Exception:
+        return "Birou"
+
+
 def render_notificari_sesizari_dashboard() -> None:
     repo_mod = _incarca_repo_operatori()
     if repo_mod is None:
@@ -78,6 +88,8 @@ def render_notificari_sesizari_dashboard() -> None:
             ses_repo.get_sesizari_recente.clear()
             st.rerun()
 
+    utilizator_curent = _nume_utilizator_birou_curent()
+
     with st.expander(f"📋 Gestionează sesizările active ({len(deschise)})", expanded=True):
         for s in deschise[:15]:
             sid = int(s["id"])
@@ -95,22 +107,18 @@ def render_notificari_sesizari_dashboard() -> None:
             if str(s.get("cerere_explicatii") or "").strip():
                 st.info(f"**Cerere explicații:** {s.get('cerere_explicatii')}")
 
-            c_b1, c_b2, c_b3, c_nota = st.columns([1.0, 1.1, 1.0, 2.5], vertical_alignment="center")
+            c_b1, c_b2, c_b3, c_b4, c_nota = st.columns(
+                [0.9, 1.05, 1.0, 0.85, 2.2],
+                vertical_alignment="center",
+            )
             nota_key = f"dash_op_nota_{sid}"
             with c_nota:
                 nota_val = st.text_input(
-                    "Răspuns / Notă (opțional)",
+                    "Răspuns / Rezolvare (se salvează și în Istoric)",
                     value=str(s.get("raspuns_birou") or ""),
                     key=nota_key,
-                    placeholder="Instrucțiune scurtă pentru operator...",
+                    placeholder="Descrie rezolvarea / instrucțiunea pentru istoric...",
                     label_visibility="collapsed",
-                )
-
-            def _seteaza(st_target: str, _sid: int = sid, _nota: str = nota_val):
-                ses_repo.actualizeaza_status_sesizare(
-                    sesizare_id=_sid,
-                    status_nou=st_target,
-                    raspuns_birou=_nota if _nota.strip() else None,
                 )
 
             with c_b1:
@@ -120,7 +128,11 @@ def render_notificari_sesizari_dashboard() -> None:
                     use_container_width=True,
                     disabled=(status_act == statusuri_rapide[0]),
                 ):
-                    _seteaza(statusuri_rapide[0])
+                    ses_repo.actualizeaza_status_sesizare(
+                        sesizare_id=sid,
+                        status_nou=statusuri_rapide[0],
+                        raspuns_birou=nota_val if nota_val.strip() else None,
+                    )
                     st.rerun()
 
             with c_b2:
@@ -130,7 +142,11 @@ def render_notificari_sesizari_dashboard() -> None:
                     use_container_width=True,
                     disabled=(status_act == statusuri_rapide[1]),
                 ):
-                    _seteaza(statusuri_rapide[1])
+                    ses_repo.actualizeaza_status_sesizare(
+                        sesizare_id=sid,
+                        status_nou=statusuri_rapide[1],
+                        raspuns_birou=nota_val if nota_val.strip() else None,
+                    )
                     st.rerun()
 
             with c_b3:
@@ -140,7 +156,23 @@ def render_notificari_sesizari_dashboard() -> None:
                     type="primary",
                     use_container_width=True,
                 ):
-                    _seteaza(statusuri_rapide[2])
+                    rep_id = ses_repo.rezolva_si_salveaza_in_activitati(
+                        sesizare_id=sid,
+                        raspuns_birou=nota_val,
+                        utilizator_birou=utilizator_curent,
+                        reactiveaza_masina=True,
+                    )
+                    msg_rep = f" (Raport Istoric #{rep_id})" if rep_id else ""
+                    st.toast(f"✅ Sesizarea #{sid} a fost rezolvată și salvată în Istoric{msg_rep}!")
+                    st.rerun()
+
+            with c_b4:
+                if st.button(
+                    "🗑️ Șterge",
+                    key=f"dash_op_sterge_{sid}",
+                    use_container_width=True,
+                ):
+                    ses_repo.sterge_sesizare(sesizare_id=sid)
                     st.rerun()
 
             st.markdown("---")
