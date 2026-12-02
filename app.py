@@ -27,19 +27,28 @@ SESSION_TTL_DAYS = 14
 
 @st.cache_resource
 def _incarca_iconita_pagina(android_path: str, win_path: str):
-    if os.path.isfile(android_path):
-        return Image.open(android_path)
-    if os.path.isfile(win_path):
-        return Image.open(win_path)
+    for p in (android_path, win_path):
+        if p and os.path.isfile(p):
+            try:
+                with Image.open(p) as im:
+                    im.load()
+                    return im.copy()
+            except Exception:
+                continue
     return "⚙️"
 
 
 @st.cache_resource
 def _incarca_android_logo_b64(android_path: str) -> str | None:
-    if not os.path.isfile(android_path):
+    if not android_path or not os.path.isfile(android_path):
         return None
-    with open(android_path, "rb") as f:
-        return base64.b64encode(f.read()).decode("utf-8")
+    try:
+        with Image.open(android_path) as im:
+            im.load()
+        with open(android_path, "rb") as f:
+            return base64.b64encode(f.read()).decode("utf-8")
+    except Exception:
+        return None
 
 
 PAGE_ICON = _incarca_iconita_pagina(ICON_ANDROID_PATH, ICON_WIN_PATH)
@@ -53,7 +62,10 @@ st.set_page_config(
 )
 
 if ANDROID_LOGO_B64 is not None:
-    st.logo(ICON_ANDROID_PATH)
+    try:
+        st.logo(ICON_ANDROID_PATH)
+    except Exception:
+        pass
 
 st.markdown(
     """
