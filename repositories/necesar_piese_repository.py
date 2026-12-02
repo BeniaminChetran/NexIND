@@ -15,8 +15,8 @@ logger = logging.getLogger("NexIndCMMS.NecesarPieseRepository")
 STATUS_COMANDA_DEFAULT = "De ofertat"
 PRIORITATE_DEFAULT = "Normal"
 PRIORITATI_PERMISE = ("Normal", "Urgent")
+OPTIUNI_PRIORITATE_PIESA = list(PRIORITATI_PERMISE)
 VALUTE_PERMISE = ("RON", "EUR", "USD")
-
 
 @st.cache_resource
 def _asigura_schema_necesar_piese_once() -> bool:
