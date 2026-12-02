@@ -37,6 +37,7 @@ def _asigura_schema_necesar_piese_once() -> bool:
         ALTER TABLE necesar_piese ADD COLUMN IF NOT EXISTS pret_estimat NUMERIC(12, 2) NOT NULL DEFAULT 0.00;
         ALTER TABLE necesar_piese ADD COLUMN IF NOT EXISTS valuta VARCHAR(10) NOT NULL DEFAULT 'RON';
         ALTER TABLE necesar_piese ADD COLUMN IF NOT EXISTS locatie_piesa VARCHAR(255) DEFAULT '';
+        ALTER TABLE necesar_piese ADD COLUMN IF NOT EXISTS creat_la TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
 
         CREATE INDEX IF NOT EXISTS idx_necesar_piese_status ON necesar_piese (status_comanda);
         CREATE INDEX IF NOT EXISTS idx_necesar_piese_prioritate ON necesar_piese (prioritate_piesa);
@@ -102,7 +103,7 @@ class NecesarPieseRepository(BaseRepository):
             {where_clause}
             ORDER BY
                 CASE WHEN LOWER(TRIM(COALESCE(prioritate_piesa, 'Normal'))) = 'urgent' THEN 0 ELSE 1 END,
-                creat_la DESC,
+                COALESCE(creat_la, data_ofertare, TIMESTAMP '1970-01-01 00:00:00') DESC,
                 id DESC
         """
         rows = cls().fetch_all(query) or []
@@ -229,3 +230,83 @@ class NecesarPieseRepository(BaseRepository):
         cls._ensure_schema()
         cls().execute("DELETE FROM necesar_piese WHERE id = %s", (int(rec_id),))
         _goleste_cache_necesar_piese()
+        
+    @classmethod
+    def update_prioritate_piesa(cls, rec_id: int, prioritate_noua: str) -> None:
+        cls._ensure_schema()
+        prio_clean = _normalizeaza_prioritate(prioritate_noua)
+        cls().execute(
+            """
+            UPDATE necesar_piese
+            SET prioritate_piesa = %s
+            WHERE id = %s
+            """,
+            (prio_clean, int(rec_id)),
+        )
+        _goleste_cache_necesar_piese()
+
+    @classmethod
+    def noteaza_piesa_pe_teren(
+        cls,
+        *,
+        firma_client: str,
+        firma_id: Optional[int] = None,
+        denumire_piesa: str,
+        cantitate: float = 1.0,
+        masina: str = "",
+        cod_producator: str = "",
+        prioritate_piesa: str = PRIORITATE_DEFAULT,
+        status_comanda: str = "De căutat",
+        observatii: str = "",
+        piesa_id: Optional[int] = None,
+    ) -> dict[str, Any]:
+        cls._ensure_schema()
+        den_clean = " ".join(str(denumire_piesa or "").split()).strip()
+        if not den_clean:
+            raise ValueError("Denumirea piesei este obligatorie.")
+
+        firma_clean = str(firma_client or "").strip()
+        if not firma_clean:
+            raise ValueError("Clientul / firma este obligatorie.")
+
+        masina_clean = str(masina or "").strip()
+        if masina_clean.startswith("--"):
+            masina_clean = ""
+
+        existenta_in_catalog = piesa_id is not None
+        if not existenta_in_catalog:
+            try:
+                from repositories.piese_repository import PieseRepository
+
+                piese_all = PieseRepository.get_all() or []
+                den_low = den_clean.lower()
+                cod_low = str(cod_producator or "").strip().lower()
+                for p in piese_all:
+                    p_den = str(p.get("denumire") or p.get("nume") or "").strip().lower()
+                    p_cod = str(p.get("cod_producator") or "").strip().lower()
+                    if p_den == den_low or (cod_low and p_cod == cod_low):
+                        piesa_id = p.get("id")
+                        existenta_in_catalog = True
+                        break
+            except Exception:
+                pass
+
+        new_id = cls.insert(
+            {
+                "piesa_id": piesa_id,
+                "denumire_piesa": den_clean,
+                "cod_producator": str(cod_producator or "").strip(),
+                "cantitate": cantitate,
+                "status_comanda": str(status_comanda or "De căutat").strip() or "De căutat",
+                "prioritate_piesa": _normalizeaza_prioritate(prioritate_piesa),
+                "firma_id": firma_id,
+                "firma_client": firma_clean,
+                "masina": masina_clean,
+                "observatii": str(observatii or "").strip(),
+            }
+        )
+        return {
+            "id": new_id,
+            "piesa_id": piesa_id,
+            "existenta_in_catalog": existenta_in_catalog,
+        }
