@@ -26,6 +26,10 @@ def _curata_text(val: Any) -> str | None:
     return s if s else None
 
 
+def _curata_text_sau_gol(val: Any) -> str:
+    return _curata_text(val) or ""
+
+
 def _rezolva_adaos(data: dict[str, Any]) -> float:
     val = data.get("adaos_comercial")
     if val is not None and str(val).strip() != "":
@@ -58,8 +62,8 @@ def _rezolva_distanta_km(data: dict[str, Any]) -> float:
         return 0.0
 
 
-def _rezolva_persoana_contact(data: dict[str, Any]) -> str | None:
-    return _curata_text(data.get("persoana_contact")) or _curata_text(data.get("nume_persoana"))
+def _rezolva_persoana_contact(data: dict[str, Any]) -> str:
+    return _curata_text(data.get("persoana_contact")) or _curata_text(data.get("nume_persoana")) or ""
 
 
 class FirmeRepository(BaseRepository):
@@ -94,14 +98,14 @@ class FirmeRepository(BaseRepository):
         """
         params = (
             nume,
-            _curata_text(data.get("cui")),
-            _curata_text(data.get("reg_com")),
-            _curata_text(data.get("adresa")),
-            _curata_text(data.get("banca")),
-            _curata_text(data.get("cont")),
+            _curata_text_sau_gol(data.get("cui")),
+            _curata_text_sau_gol(data.get("reg_com")),
+            _curata_text_sau_gol(data.get("adresa")),
+            _curata_text_sau_gol(data.get("banca")),
+            _curata_text_sau_gol(data.get("cont")),
             persoana_val,
-            _curata_text(data.get("email")),
-            _curata_text(data.get("telefon")),
+            _curata_text_sau_gol(data.get("email")),
+            _curata_text_sau_gol(data.get("telefon")),
             adaos_val,
             distanta_val,
         )
@@ -144,14 +148,14 @@ class FirmeRepository(BaseRepository):
         """
         params = (
             nume,
-            _curata_text(data.get("cui")),
-            _curata_text(data.get("reg_com")),
-            _curata_text(data.get("adresa")),
-            _curata_text(data.get("banca")),
-            _curata_text(data.get("cont")),
+            _curata_text_sau_gol(data.get("cui")),
+            _curata_text_sau_gol(data.get("reg_com")),
+            _curata_text_sau_gol(data.get("adresa")),
+            _curata_text_sau_gol(data.get("banca")),
+            _curata_text_sau_gol(data.get("cont")),
             persoana_val,
-            _curata_text(data.get("email")),
-            _curata_text(data.get("telefon")),
+            _curata_text_sau_gol(data.get("email")),
+            _curata_text_sau_gol(data.get("telefon")),
             adaos_val,
             distanta_val,
             int(firma_id),

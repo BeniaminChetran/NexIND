@@ -57,12 +57,13 @@ def _construieste_df_firme(rows_tuple: tuple[tuple[Any, ...], ...]) -> pd.DataFr
             "ID": r[0],
             "Firmă": r[1],
             "CUI": r[2],
-            "Contact": r[3],
-            "Telefon": r[4],
-            "Email": r[5],
-            "Adaos (%)": r[6],
-            "Distanță (km)": r[7],
-            "Adresă": r[8],
+            "Reg. Com.": r[3],
+            "Contact": r[4],
+            "Telefon": r[5],
+            "Email": r[6],
+            "Adaos (%)": r[7],
+            "Distanță (km)": r[8],
+            "Adresă": r[9],
         }
         for r in rows_tuple
     ]
@@ -81,6 +82,7 @@ def _filtreaza_firme(rows: list[dict[str, Any]], cautare: str) -> list[dict[str,
         if (
             q in str(f.get("nume_firma") or "").lower()
             or q in str(f.get("cui") or "").lower()
+            or q in str(f.get("reg_com") or "").lower()
             or q in str(contact).lower()
             or q in str(f.get("adresa") or "").lower()
         ):
@@ -92,12 +94,16 @@ def _render_sectiune_firme() -> None:
     st.markdown("#### 🏢 Nomenclator Firme (Clienți)")
 
     with st.form("form_adauga_firma_nomenclator", clear_on_submit=True):
-        c1, c2, c3, c_dist = st.columns([2.0, 1.0, 1.0, 1.0])
+        c1, c2, c3 = st.columns([2.2, 1.0, 1.1])
         with c1:
             nume_firma = st.text_input("Denumire Firmă *", placeholder="ex: SC Exemplu SRL")
         with c2:
             cui = st.text_input("CUI / CIF", placeholder="RO12345678")
         with c3:
+            reg_com = st.text_input("Nr. Reg. Com.", placeholder="ex: J12/123/2020")
+
+        c_adaos, c_dist, c4, c5 = st.columns([0.9, 1.0, 1.2, 1.2])
+        with c_adaos:
             adaos = st.number_input(
                 "Adaos comercial (%)",
                 min_value=0.0,
@@ -113,20 +119,16 @@ def _render_sectiune_firme() -> None:
                 value=0.0,
                 step=1.0,
             )
-
-        c4, c5, c6 = st.columns([1.4, 1.4, 1.4])
         with c4:
             persoana_contact = st.text_input("Persoană contact", placeholder="Nume Prenume")
         with c5:
             telefon = st.text_input("Telefon", placeholder="07xx...")
+
+        c6, c7 = st.columns([1.5, 2.5])
         with c6:
             email = st.text_input("Email", placeholder="contact@firma.ro")
-
-        c7, c8 = st.columns([2.5, 1.5])
         with c7:
             adresa = st.text_input("Adresă", placeholder="Strada, Nr., Localitate, Județ")
-        with c8:
-            reg_com = st.text_input("Nr. Reg. Com.", placeholder="ex: J12/123/2020")
 
         if st.form_submit_button("💾 Salvează Firmă", type="primary"):
             if not nume_firma.strip():
@@ -164,7 +166,7 @@ def _render_sectiune_firme() -> None:
 
     cautare_f = st.text_input(
         "🔎 Caută firmă",
-        placeholder="nume, CUI, contact, adresă...",
+        placeholder="nume, CUI, Reg. Com., contact, adresă...",
         key="nomenclator_cauta_firma",
     )
     firme_filtrate = _filtreaza_firme(toate_firmele, cautare_f)
@@ -178,6 +180,7 @@ def _render_sectiune_firme() -> None:
             _val_int(f.get("id")),
             str(f.get("nume_firma") or ""),
             str(f.get("cui") or ""),
+            str(f.get("reg_com") or ""),
             str(f.get("persoana_contact") or f.get("nume_persoana") or f.get("contact") or ""),
             str(f.get("telefon") or ""),
             str(f.get("email") or ""),
@@ -188,7 +191,7 @@ def _render_sectiune_firme() -> None:
         for f in firme_filtrate
     )
     df_f = _construieste_df_firme(rows_tuple)
-    st.dataframe(df_f, hide_index=True, use_container_width=True)
+    st.dataframe(df_f, hide_index=True, width="stretch")
 
 
 @st.cache_data(ttl=120)
@@ -347,7 +350,7 @@ def _render_sectiune_furnizori() -> None:
             for fn in furn_filtrati
         )
         df_fn = _construieste_df_furnizori(rows_fn_tuple)
-        st.dataframe(df_fn, hide_index=True, use_container_width=True)
+        st.dataframe(df_fn, hide_index=True, width="stretch")
 
         mapa_edit_fn = {
             f"#{_val_int(fn.get('id'))} — {fn.get('nume_furnizor')}": fn
@@ -440,3 +443,6 @@ def render_firme() -> None:
         _render_sectiune_firme()
     with tab_furnizori:
         _render_sectiune_furnizori()
+```[cite: 21, 22]
+
+Dacă salvarea merge acum, putem trece înapoi la **Istoric Oferte & Comenzi** în meniul **Oferte și Comercial**[cite: 16] — spune-mi dacă mai vrei și alte detalii sau acțiuni pe istoricul ofertelor.
