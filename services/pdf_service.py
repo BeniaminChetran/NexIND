@@ -208,7 +208,6 @@ def _construieste_antet_cu_sigla(
     dreapta_elems = [
         Paragraph(f"<b>{titlu_dreapta}</b>", style_titlu_dr),
         Spacer(1, 2 * mm),
-        
         Paragraph(f"<b>Data:</b> {data_text}", style_meta_dr),
     ]
 
@@ -328,6 +327,16 @@ def formateaza_numar_ro(valoare) -> str:
     return s_dec.replace(".", ",")
 
 
+def _parse_km_pdf(val) -> float:
+    if val is None or str(val).strip() == "":
+        return 0.0
+    try:
+        p = float(val)
+        return p if p > 0.0 else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
 # ------------------------------------------------------------------------------
 # 1. RAPORT INTERVENȚIE TEHNICĂ (STANDARD / MECANIC)
 # ------------------------------------------------------------------------------
@@ -355,13 +364,42 @@ def genereaza_pdf(data):
     minute = durata_min % 60
     durata_formatata = f"{ore:02d}:{minute:02d} (ore:minute)"
 
+    locatie_masina = str(
+        data.get("locatie_utilaj")
+        or data.get("locatie_masina")
+        or data.get("locatie")
+        or ""
+    ).strip()
+
+    km_masina_val = _parse_km_pdf(
+        data.get("km_dus_intors") if data.get("km_dus_intors") not in (None, "") else data.get("km_masina")
+    )
+    km_firma_val = _parse_km_pdf(
+        data.get("km_firma_dus_intors")
+        if data.get("km_firma_dus_intors") not in (None, "")
+        else data.get("distanta_km")
+    )
+
+    if km_masina_val > 0:
+        km_txt_pdf = f"Km dus-întors: <b>{formateaza_numar_ro(km_masina_val)} km</b> (mașină)"
+    elif km_firma_val > 0:
+        km_txt_pdf = f"Km dus-întors: <b>{formateaza_numar_ro(km_firma_val)} km</b> (firmă)"
+    else:
+        km_txt_pdf = "Km dus-întors: Nespecificat"
+
+    loc_txt_pdf = f"Locație mașină: <b>{locatie_masina}</b>" if locatie_masina else "Locație mașină: Nespecificată"
+
+    subansamblu_txt = str(data.get('subansamblu') or '').strip()
+    echipament_lbl = f"{data.get('masina', '')} ({subansamblu_txt})" if subansamblu_txt else f"{data.get('masina', '')}"
+
     detalii_data = [
         [Paragraph("<b>DETALII CLIENT</b>", s_bold), Paragraph("<b>DETALII ECHIPAMENT</b>", s_bold)],
         [Paragraph(f"Client: {data.get('client') or 'Nespecificat'}", s_normal),
-         Paragraph(f"Echipament: {data.get('masina', '')} ({data.get('subansamblu', '')})", s_normal)],
+         Paragraph(f"Echipament: {echipament_lbl}", s_normal)],
         [Paragraph(f"Durată: <b>{durata_formatata}</b>", s_normal),
-         Paragraph(f"Cod Eroare: {data.get('cod_eroare', 'N/A')}", s_normal)],
-        ["", Paragraph(f"<b>Stare Finală: {data.get('stare_finala', '')}</b>", s_normal)]
+         Paragraph(f"{loc_txt_pdf} | {km_txt_pdf}", s_normal)],
+        [Paragraph(f"Cod Eroare: {data.get('cod_eroare', 'N/A')}", s_normal),
+         Paragraph(f"<b>Stare Finală: {data.get('stare_finala', '')}</b>", s_normal)]
     ]
     t_detalii = Table(detalii_data, colWidths=[265, 270])
     t_detalii.setStyle(TableStyle([
@@ -576,7 +614,7 @@ def genereaza_pdf_oferta(data):
         s_small=s_small,
         include_banca_iban=True,
     ))
-    
+
     elements.append(Spacer(1, 8))
 
     adresa_formatata = formateaza_adresa_pe_randuri(data.get('adresa_client', ''))
@@ -830,9 +868,9 @@ def genereaza_pdf_oferta(data):
 
     elements.append(Spacer(1, 18))
     elements.append(HRFlowable(width="100%", thickness=0.8, color=colors.HexColor("#CBD5E1"), spaceAfter=6))
-    
+
     # ----------------semnatura client ---------------------
-    
+
     semnatura_emitent_png = data.get("semnatura_emitent_png")
     if semnatura_emitent_png:
         celula_semnatura_emitent = RLImage(io.BytesIO(semnatura_emitent_png), width=130, height=48)
@@ -843,10 +881,9 @@ def genereaza_pdf_oferta(data):
             "Semnătură: ___________________",
             ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER),
         )
-    
+
     #-------------------------------------------------------
-    
-    
+
     semnaturi_data = [
         [Paragraph("<b>ÎNTOCMIT / EMIS DE</b>", ParagraphStyle('C', parent=s_bold, alignment=TA_CENTER)),
          Paragraph("<b>ACCEPTAT / BENEFICIAR</b>", ParagraphStyle('C', parent=s_bold, alignment=TA_CENTER))],
@@ -985,8 +1022,6 @@ def genereaza_pdf_mentenanta(data):
     elements.append(HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#94A3B8"), spaceAfter=3))
 
     if ops_efectuate:
-        # Lățime totală utilă pe A4 cu margini 24pt stânga/dreapta: 547pt
-        # Ord. (24) + Operațiune (118) + Parametru (68) + Valoare (40) + UM (28) + Piese necesare (112) + Consumabile (127) + Efectuat (30) = 547pt
         col_widths_ops = [24, 118, 68, 40, 28, 112, 127, 30]
         ops_rows = [[
             Paragraph("<b>Ord.</b>", s_tbl_bold),

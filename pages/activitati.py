@@ -89,6 +89,16 @@ def _get_oferte_cached() -> list[dict]:
 # -------- HELPERS & STATE ---------
 # ----------------------------------
 
+def _km_pozitiv(val) -> float:
+    if val is None or str(val).strip() == "":
+        return 0.0
+    try:
+        p = float(val)
+        return p if p > 0.0 else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _extrage_email_client(firma_obj: dict) -> str:
     if not firma_obj:
         return ""
@@ -482,6 +492,7 @@ def render_activitati() -> None:
     firma_obj = firme_dict[sel_firma]
     persoana_contact_firma = firma_obj.get("nume_persoana") or firma_obj.get("persoana_contact") or "Client"
     email_client_sel = _extrage_email_client(firma_obj)
+    km_firma_dus_intors = _km_pozitiv(firma_obj.get("distanta_km"))
 
     if draft.get("ultima_firma") != sel_firma:
         draft["ultima_firma"] = sel_firma
@@ -521,10 +532,16 @@ def render_activitati() -> None:
 
     subansambluri, erori = [], []
     masina_id_sel = None
+    locatie_masina_sel = ""
+    km_masina_dus_intors = 0.0
+    m_match = None
+
     if masini_db and sel_masina != OPT_MASINA_IMPLICIT:
-        m_match = next((m for m in masini_db if m.get("denumire") == sel_masina), None)
+        m_match = next((m for m in masini_db if isinstance(m, dict) and m.get("denumire") == sel_masina), None)
         if m_match:
             masina_id_sel = m_match.get("id")
+            locatie_masina_sel = str(m_match.get("locatie_utilaj") or "").strip()
+            km_masina_dus_intors = _km_pozitiv(m_match.get("km_dus_intors"))
             if m_match.get("subansambluri"):
                 subansambluri = [s.strip() for s in str(m_match["subansambluri"]).split(",") if s.strip()]
             if m_match.get("erori"):
@@ -542,6 +559,20 @@ def render_activitati() -> None:
             on_change=sync_camp,
             args=("act_draft", k_sub, "sel_sub"),
         )
+
+    if sel_masina != OPT_MASINA_IMPLICIT and m_match:
+        loc_lbl = f"`{locatie_masina_sel}`" if locatie_masina_sel else "*nespecificată*"
+        if km_masina_dus_intors > 0:
+            km_lbl = f"`{km_masina_dus_intors:g} km` *(mașină)*"
+            if km_firma_dus_intors > 0:
+                km_lbl += f" — firmă: `{km_firma_dus_intors:g} km`"
+        elif km_firma_dus_intors > 0:
+            km_lbl = f"`{km_firma_dus_intors:g} km` *(din firmă)*"
+        else:
+            km_lbl = "*nespecificat*"
+        st.caption(f"📍 **Locație mașină:** {loc_lbl} | 🛣️ **Km dus-întors:** {km_lbl}")
+    elif km_firma_dus_intors > 0:
+        st.caption(f"🛣️ **Km dus-întors (firmă):** `{km_firma_dus_intors:g} km`")
 
     st.markdown("---")
 
@@ -752,6 +783,11 @@ def render_activitati() -> None:
             "id": rid,
             "client": sel_firma,
             "masina": sel_masina,
+            "subansamblu": sel_subansamblu,
+            "locatie_utilaj": locatie_masina_sel,
+            "km_dus_intors": km_masina_dus_intors,
+            "km_firma_dus_intors": km_firma_dus_intors,
+            "cod_eroare": cod_eroare,
             "durata": durata_min,
             "stare_finala": stare_fin,
             "piese_json": [{"piesa": p.get("Piesa"), "cantitate": p.get("Cantitate"), "tip": p.get("Tip")} for p in piese_valide],

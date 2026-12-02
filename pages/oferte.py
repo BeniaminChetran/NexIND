@@ -5,6 +5,7 @@
 import binascii
 from datetime import date, datetime
 import json
+from typing import Any
 
 import pandas as pd
 import streamlit as st
@@ -56,6 +57,37 @@ from services.oferte_constants import (
 )
 from services.pdf_service import genereaza_pdf_oferta, get_date_firma_mea
 from services.sync_service import salveaza_pdf_oferta_in_gdrive, sync_oferta_in_fundal
+
+
+def _parse_float_pozitiv(val: Any) -> float | None:
+    if val is None or str(val).strip() == "":
+        return None
+    try:
+        parsed = float(val)
+        return parsed if parsed > 0.0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _extrage_info_masina(masina_obj: dict[str, Any] | None) -> tuple[str, float | None]:
+    if not isinstance(masina_obj, dict):
+        return "", None
+
+    locatie = ""
+    for col_loc in ("locatie", "locatie_masina", "punct_lucru", "adresa", "sectie", "hala"):
+        val_loc = str(masina_obj.get(col_loc) or "").strip()
+        if val_loc:
+            locatie = val_loc
+            break
+
+    km_masina: float | None = None
+    for col_km in ("distanta_km", "km_dus_intors", "km", "distanta"):
+        parsed_km = _parse_float_pozitiv(masina_obj.get(col_km))
+        if parsed_km is not None:
+            km_masina = parsed_km
+            break
+
+    return locatie, km_masina
 
 
 @st.cache_data(ttl=CURS_CACHE_TTL_SEC)
@@ -548,18 +580,37 @@ def render_oferte() -> None:
     firma_obj = firme_dict[sel_firma]
     fid = firma_obj.get("id")
 
+    km_firma_raw = firma_obj.get("distanta_km")
+    try:
+        km_firma = float(km_firma_raw) if km_firma_raw not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        km_firma = 0.0
+
+    masini_firma_map: dict[str, dict[str, Any]] = {}
+    for m in masini_db:
+        den_m = str(m.get("denumire") or "").strip()
+        if den_m and (fid is None or m.get("firma_id") == fid):
+            masini_firma_map.setdefault(den_m, m)
+
     with c2:
-        masini_firma = [
-            str(m.get("denumire") or "").strip()
-            for m in masini_db
-            if str(m.get("denumire") or "").strip() and (fid is None or m.get("firma_id") == fid)
-        ]
-        opt_mas = [OPT_FARA_MASINA] + sorted(set(masini_firma))
+        opt_mas = [OPT_FARA_MASINA] + sorted(masini_firma_map.keys())
         masina_selectata = st.selectbox("Mașină / Utilaj", options=opt_mas, key="oferta_2_masina")
 
     with c3:
         data_oferta_str = date.today().isoformat()
         st.text_input("Data ofertă", value=data_oferta_str, disabled=True, key="oferta_2_data")
+
+    are_masina_selectata = bool(masina_selectata and masina_selectata != OPT_FARA_MASINA)
+    if are_masina_selectata:
+        loc_masina, km_masina = _extrage_info_masina(masini_firma_map.get(masina_selectata))
+        loc_txt = f" | 📍 **Locație mașină:** `{loc_masina}`" if loc_masina else ""
+        if km_masina is not None:
+            km_txt = f"🛣️ **Km mașină (dus-întors):** `{km_masina:g} km` *(firmă: {km_firma:g} km)*"
+        else:
+            km_txt = f"🛣️ **Km până la mașină (din firmă):** `{km_firma:g} km`"
+        st.caption(f"{km_txt}{loc_txt}")
+    else:
+        st.caption(f"🛣️ **Nr. km până la firmă (dus-întors):** `{km_firma:g} km`")
 
     v1, v2, v3 = st.columns([1.4, 1.4, 1.6], vertical_alignment="bottom")
     with v1:
@@ -593,7 +644,6 @@ def render_oferte() -> None:
 
     # --- ISTORIC & ÎNCĂRCARE OFERTĂ ---
     nume_firma = str(firma_obj.get("nume_firma") or "").strip()
-    are_masina_selectata = bool(masina_selectata and masina_selectata != OPT_FARA_MASINA)
     filtreaza_dupa_masina = True
     if are_masina_selectata:
         filtreaza_dupa_masina = st.checkbox(
@@ -919,3 +969,6 @@ def render_oferte() -> None:
                 on_click=_cb_inchide_pdf,
             )
         _deschide_pdf_in_browser(st.session_state["oferta_pdf_bytes"], nume_fisier_pdf)
+```[cite: 7]
+
+Dacă în `MasiniRepository` / tabela `masini` câmpurile au alte nume decât cele verificate (`locatie`, `locatie_masina`, `punct_lucru`, `adresa` și `distanta_km`, `km_dus_intors`, `km`, `distanta`), spune-mi numele exact al coloanelor din `masini` și le ajustăm imediat[cite: 7].

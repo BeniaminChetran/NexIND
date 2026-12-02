@@ -9,6 +9,7 @@ import streamlit as st
 
 from repositories.firme_repository import FirmeRepository
 from repositories.furnizori_repository import FurnizoriRepository
+from repositories.setari_repository import SetariRepository
 
 _MSG_KEY = "nomenclator_status_msg"
 
@@ -50,6 +51,19 @@ def _val_int(val: Any, default: int = 0) -> int:
         return default
 
 
+@st.cache_data(ttl=120, show_spinner=False)
+def _get_adaos_implicit_din_setari() -> float:
+    try:
+        setari = SetariRepository.get_setari() or {}
+    except Exception:
+        setari = {}
+    val = setari.get("adaos_comercial_implicit")
+    if val is None or str(val).strip() == "":
+        return 0.0
+    parsed = _val_float(val, 0.0)
+    return parsed if parsed >= 0.0 else 0.0
+
+
 @st.cache_data(ttl=120)
 def _construieste_df_firme(rows_tuple: tuple[tuple[Any, ...], ...]) -> pd.DataFrame:
     records = [
@@ -62,7 +76,7 @@ def _construieste_df_firme(rows_tuple: tuple[tuple[Any, ...], ...]) -> pd.DataFr
             "Telefon": r[5],
             "Email": r[6],
             "Adaos (%)": r[7],
-            "Distanță (km)": r[8],
+            "Km dus-întors": r[8],
             "Adresă": r[9],
         }
         for r in rows_tuple
@@ -92,6 +106,7 @@ def _filtreaza_firme(rows: list[dict[str, Any]], cautare: str) -> list[dict[str,
 
 def _render_sectiune_firme() -> None:
     st.markdown("#### 🏢 Nomenclator Firme (Clienți)")
+    adaos_setari = _get_adaos_implicit_din_setari()
 
     with st.form("form_adauga_firma_nomenclator", clear_on_submit=True):
         c1, c2, c3 = st.columns([2.2, 1.0, 1.1])
@@ -102,20 +117,20 @@ def _render_sectiune_firme() -> None:
         with c3:
             reg_com = st.text_input("Nr. Reg. Com.", placeholder="ex: J12/123/2020")
 
-        c_adaos, c_dist, c4, c5 = st.columns([0.9, 1.0, 1.2, 1.2])
+        c_adaos, c_dist, c4, c5 = st.columns([0.9, 1.1, 1.2, 1.2])
         with c_adaos:
             adaos = st.number_input(
                 "Adaos comercial (%)",
                 min_value=0.0,
                 max_value=500.0,
-                value=20.0,
+                value=adaos_setari,
                 step=1.0,
             )
         with c_dist:
             distanta_km = st.number_input(
-                "Distanță sediu–client (km)",
+                "Km dus-întors",
                 min_value=0.0,
-                max_value=10000.0,
+                max_value=20000.0,
                 value=0.0,
                 step=1.0,
             )
@@ -142,7 +157,7 @@ def _render_sectiune_firme() -> None:
                     "persoana_contact": persoana_contact.strip(),
                     "telefon": telefon.strip(),
                     "email": email.strip(),
-                    "adaos_comercial": _val_float(adaos, 20.0),
+                    "adaos_comercial": _val_float(adaos, adaos_setari),
                     "distanta_km": _val_float(distanta_km, 0.0),
                 }
                 try:
@@ -443,4 +458,6 @@ def render_firme() -> None:
         _render_sectiune_firme()
     with tab_furnizori:
         _render_sectiune_furnizori()
-        
+```[cite: 13, 14]
+
+Dacă în **Setări** cheia are alt nume decât `adaos_comercial_implicit` (de ex. `adaos_implicit`), spune-mi numele exact al cheii din `SetariRepository` și îl legăm direct.
