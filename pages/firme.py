@@ -353,7 +353,7 @@ def _render_sectiune_furnizori() -> None:
         st.dataframe(df_fn, hide_index=True, width="stretch")
 
         mapa_edit_fn = {
-            f"#{_val_int(fn.get('id'))} — {fn.get('nume_furnizor')}": fn
+            f"#{_val_int(fn.get('id'))} - {fn.get('nume_furnizor')}": fn
             for fn in furn_filtrati
         }
         with st.expander("✏️ Modifică sau Șterge un Furnizor", expanded=False):
@@ -443,6 +443,4 @@ def render_firme() -> None:
         _render_sectiune_firme()
     with tab_furnizori:
         _render_sectiune_furnizori()
-```[cite: 21, 22]
-
-Dacă salvarea merge acum, putem trece înapoi la **Istoric Oferte & Comenzi** în meniul **Oferte și Comercial**[cite: 16] — spune-mi dacă mai vrei și alte detalii sau acțiuni pe istoricul ofertelor.
+        
