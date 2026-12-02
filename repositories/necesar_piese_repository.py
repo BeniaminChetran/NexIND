@@ -31,6 +31,7 @@ VALUTE_PERMISE = ("RON", "EUR", "USD")
 def _asigura_schema_necesar_piese_once() -> bool:
     ddl = """
         ALTER TABLE necesar_piese ADD COLUMN IF NOT EXISTS firma_id INTEGER NULL;
+        ALTER TABLE necesar_piese ADD COLUMN IF NOT EXISTS furnizor_piesa VARCHAR(255) DEFAULT '';
         ALTER TABLE necesar_piese ADD COLUMN IF NOT EXISTS prioritate_piesa VARCHAR(30) NOT NULL DEFAULT 'Normal';
         ALTER TABLE necesar_piese ADD COLUMN IF NOT EXISTS data_ofertare TIMESTAMP NULL;
         ALTER TABLE necesar_piese ADD COLUMN IF NOT EXISTS pret_estimat NUMERIC(12, 2) NOT NULL DEFAULT 0.00;
