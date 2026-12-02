@@ -714,6 +714,3 @@ class MasiniRepositoryExt(BaseRepository):
         )
         _goleste_cache_masini()
         logger.info(f"Actualizat control CNC ({tip_control_cnc}) și componente electrice pentru mașina #{masina_id}.")
-```[cite: 13]
-
-Dacă mai apare vreo eroare la încărcarea altui fișier, fă o poză cu traceback-ul și trimite-mi fișierul respectiv.
