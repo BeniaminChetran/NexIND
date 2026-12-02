@@ -16,6 +16,15 @@ STATUS_COMANDA_DEFAULT = "De ofertat"
 PRIORITATE_DEFAULT = "Normal"
 PRIORITATI_PERMISE = ("Normal", "Urgent")
 OPTIUNI_PRIORITATE_PIESA = list(PRIORITATI_PERMISE)
+OPTIUNI_STATUS_TEREN = [
+    "De ofertat",
+    "De comandat",
+    "De căutat",
+    "Ofertată",
+    "Comandată",
+    "În așteptare",
+    "Anulată",
+]
 VALUTE_PERMISE = ("RON", "EUR", "USD")
 
 @st.cache_resource
