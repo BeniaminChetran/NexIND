@@ -3,6 +3,7 @@
 # --------------------------------
 
 import logging
+from typing import Any, Iterable, Optional
 import streamlit as st
 from config import db_cursor
 from repositories.base_repository import BaseRepository
@@ -19,27 +20,72 @@ OPTIUNI_STARE_COMANDA = [
     "Anulată",
 ]
 
+VALUTE_PERMISE = ("RON", "EUR", "USD")
 
-def _normalizeaza_stare_comanda(val) -> str:
-    s = str(val or "").strip()
-    mapa = {
-        "de cautat": "De căutat",
-        "de căutat": "De căutat",
-        "de ofertat": "De ofertat",
-        "ofertare": "De ofertat",
-        "de comandat": "De comandat",
-        "comandat": "Comandată",
-        "comandata": "Comandată",
-        "comandată": "Comandată",
-        "ofertat": "Ofertată",
-        "ofertata": "Ofertată",
-        "ofertată": "Ofertată",
-        "in asteptare": "În așteptare",
-        "în așteptare": "În așteptare",
-        "anulata": "Anulată",
-        "anulată": "Anulată",
-    }
-    return mapa.get(s.lower(), "De căutat")
+_MAPA_STARI = {
+    "de cautat": "De căutat",
+    "de căutat": "De căutat",
+    "de ofertat": "De ofertat",
+    "ofertare": "De ofertat",
+    "de comandat": "De comandat",
+    "necesara": "De comandat",
+    "necesare": "De comandat",
+    "comandat": "Comandată",
+    "comandata": "Comandată",
+    "comandată": "Comandată",
+    "ofertat": "Ofertată",
+    "ofertata": "Ofertată",
+    "ofertată": "Ofertată",
+    "in asteptare": "În așteptare",
+    "în așteptare": "În așteptare",
+    "anulata": "Anulată",
+    "anulată": "Anulată",
+}
+
+
+def normalizeaza_text_compact(val: Any, default: str = "") -> str:
+    if val is None:
+        return default
+    txt = " ".join(str(val).strip().split())
+    return txt if txt else default
+
+
+def normalizeaza_cheie_piesa(
+    denumire: Any,
+    cod_producator: Any = "",
+    masina_montaj: Any = "General",
+) -> tuple[str, str, str]:
+    return (
+        normalizeaza_text_compact(denumire).lower(),
+        normalizeaza_text_compact(cod_producator).lower(),
+        (normalizeaza_text_compact(masina_montaj) or "General").lower(),
+    )
+
+
+def _normalizeaza_stare_comanda(val: Any, fallback: str = "De căutat") -> str:
+    s = normalizeaza_text_compact(val).lower()
+    if s in _MAPA_STARI:
+        return _MAPA_STARI[s]
+    fb = normalizeaza_text_compact(fallback).lower()
+    return _MAPA_STARI.get(fb, "De căutat")
+
+
+def _normalizeaza_valuta(val: Any, fallback: str = "RON") -> str:
+    v = normalizeaza_text_compact(val).upper()
+    if v in VALUTE_PERMISE:
+        return v
+    fb = normalizeaza_text_compact(fallback).upper()
+    return fb if fb in VALUTE_PERMISE else "RON"
+
+
+def _normalizeaza_pret(val: Any, fallback: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return fallback
+    try:
+        num = float(str(val).strip().replace(",", "."))
+        return round(num, 2) if num >= 0 else fallback
+    except (TypeError, ValueError):
+        return fallback
 
 
 @st.cache_resource
@@ -47,9 +93,36 @@ def _asigura_coloane_piese_once() -> bool:
     ddl_si_indexuri = """
         ALTER TABLE piese ADD COLUMN IF NOT EXISTS termen_livrare VARCHAR(100) DEFAULT '1';
         ALTER TABLE piese ADD COLUMN IF NOT EXISTS stare_comandata VARCHAR(50) DEFAULT 'De căutat';
+        ALTER TABLE piese ADD COLUMN IF NOT EXISTS furnizor VARCHAR(255) DEFAULT '';
+        ALTER TABLE piese ADD COLUMN IF NOT EXISTS locatie_stoc VARCHAR(255) DEFAULT '';
+        ALTER TABLE piese ADD COLUMN IF NOT EXISTS actualizat_la TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
+
+        WITH duplicate_piese AS (
+            SELECT
+                id,
+                ROW_NUMBER() OVER (
+                    PARTITION BY
+                        LOWER(REGEXP_REPLACE(TRIM(COALESCE(denumire, '')), '\\s+', ' ', 'g')),
+                        LOWER(REGEXP_REPLACE(TRIM(COALESCE(cod_producator, '')), '\\s+', ' ', 'g')),
+                        LOWER(REGEXP_REPLACE(TRIM(COALESCE(masina_montaj, 'General')), '\\s+', ' ', 'g'))
+                    ORDER BY id ASC
+                ) AS rn
+            FROM piese
+            WHERE TRIM(COALESCE(denumire, '')) <> ''
+        )
+        DELETE FROM piese
+        WHERE id IN (SELECT id FROM duplicate_piese WHERE rn > 1);
+
         CREATE INDEX IF NOT EXISTS idx_piese_denumire ON piese (denumire);
         CREATE INDEX IF NOT EXISTS idx_piese_cod_producator ON piese (cod_producator);
         CREATE INDEX IF NOT EXISTS idx_piese_stare_comandata ON piese (stare_comandata);
+
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_piese_den_cod_masina_norm
+        ON piese (
+            LOWER(REGEXP_REPLACE(TRIM(COALESCE(denumire, '')), '\\s+', ' ', 'g')),
+            LOWER(REGEXP_REPLACE(TRIM(COALESCE(cod_producator, '')), '\\s+', ' ', 'g')),
+            LOWER(REGEXP_REPLACE(TRIM(COALESCE(masina_montaj, 'General')), '\\s+', ' ', 'g'))
+        );
     """
     with db_cursor() as cur:
         cur.execute(ddl_si_indexuri)
@@ -68,6 +141,40 @@ class PieseRepository(BaseRepository):
         if hasattr(cls.get_filtrate, "clear"):
             cls.get_filtrate.clear()
 
+    @staticmethod
+    def _pregateste_payload(data: dict[str, Any]) -> tuple[Any, ...]:
+        den = normalizeaza_text_compact(data.get("denumire"))
+        if not den:
+            raise ValueError("Denumirea piesei este obligatorie.")
+        cod_prod = normalizeaza_text_compact(data.get("cod_producator"))
+        cod_com = normalizeaza_text_compact(data.get("cod_comercial")) or cod_prod
+        masina_val = normalizeaza_text_compact(data.get("masina_montaj")) or "General"
+        subansamblu = normalizeaza_text_compact(data.get("subansamblu"))
+        parametri = normalizeaza_text_compact(data.get("parametri"))
+        pret = _normalizeaza_pret(data.get("pret_achizitie"), 0.0)
+        valuta = _normalizeaza_valuta(data.get("valuta_achizitie"), "RON")
+        furnizor = normalizeaza_text_compact(data.get("furnizor"))
+        locatie = normalizeaza_text_compact(data.get("locatie_stoc"))
+        link_furn = normalizeaza_text_compact(data.get("link_furnizor"))
+        termen = normalizeaza_text_compact(data.get("termen_livrare")) or "1"
+        stare_cmd = _normalizeaza_stare_comanda(data.get("stare_comandata"))
+
+        return (
+            den,
+            cod_prod,
+            cod_com,
+            masina_val,
+            subansamblu,
+            parametri,
+            pret,
+            valuta,
+            furnizor,
+            locatie,
+            link_furn,
+            termen,
+            stare_cmd,
+        )
+
     @classmethod
     @st.cache_data(ttl=300)
     def get_all(cls_or_self=None):
@@ -77,6 +184,8 @@ class PieseRepository(BaseRepository):
             SELECT id, denumire, cod_producator, cod_comercial, masina_montaj,
                    subansamblu, parametri, pret_achizitie,
                    COALESCE(NULLIF(TRIM(valuta_achizitie), ''), 'RON') AS valuta_achizitie,
+                   COALESCE(TRIM(furnizor), '') AS furnizor,
+                   COALESCE(TRIM(locatie_stoc), '') AS locatie_stoc,
                    link_furnizor, COALESCE(termen_livrare, '1') AS termen_livrare,
                    COALESCE(NULLIF(TRIM(stare_comandata), ''), 'De căutat') AS stare_comandata
             FROM piese
@@ -85,6 +194,7 @@ class PieseRepository(BaseRepository):
         rows = cls().fetch_all(query) or []
         for r in rows:
             r["stare_comandata"] = _normalizeaza_stare_comanda(r.get("stare_comandata"))
+            r["valuta_achizitie"] = _normalizeaza_valuta(r.get("valuta_achizitie"))
         return rows
 
     @classmethod
@@ -97,6 +207,8 @@ class PieseRepository(BaseRepository):
                 SELECT id, denumire, cod_producator, cod_comercial, masina_montaj,
                        subansamblu, parametri, pret_achizitie,
                        COALESCE(NULLIF(TRIM(valuta_achizitie), ''), 'RON') AS valuta_achizitie,
+                       COALESCE(TRIM(furnizor), '') AS furnizor,
+                       COALESCE(TRIM(locatie_stoc), '') AS locatie_stoc,
                        link_furnizor, COALESCE(termen_livrare, '1') AS termen_livrare,
                        COALESCE(NULLIF(TRIM(stare_comandata), ''), 'De căutat') AS stare_comandata
                 FROM piese
@@ -116,85 +228,102 @@ class PieseRepository(BaseRepository):
             rows = cls().fetch_all(query, params) or []
             for r in rows:
                 r["stare_comandata"] = _normalizeaza_stare_comanda(r.get("stare_comandata"))
+                r["valuta_achizitie"] = _normalizeaza_valuta(r.get("valuta_achizitie"))
             return rows
         return cls.get_all()
 
     @classmethod
     def insert(cls, data: dict):
         cls._asigura_coloane_piese()
-        valuta = str(data.get("valuta_achizitie") or "RON").strip().upper()
-        if valuta not in ("RON", "EUR", "USD"):
-            valuta = "RON"
-        masina_val = str(data.get("masina_montaj") or "").strip() or "General"
-        stare_cmd = _normalizeaza_stare_comanda(data.get("stare_comandata"))
+        params = cls._pregateste_payload(data)
         query = """
             INSERT INTO piese (
                 denumire, cod_producator, cod_comercial, masina_montaj,
                 subansamblu, parametri, pret_achizitie, valuta_achizitie,
-                link_furnizor, termen_livrare, stare_comandata
+                furnizor, locatie_stoc, link_furnizor, termen_livrare, stare_comandata,
+                actualizat_la
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+            ON CONFLICT (
+                LOWER(REGEXP_REPLACE(TRIM(COALESCE(denumire, '')), '\\s+', ' ', 'g')),
+                LOWER(REGEXP_REPLACE(TRIM(COALESCE(cod_producator, '')), '\\s+', ' ', 'g')),
+                LOWER(REGEXP_REPLACE(TRIM(COALESCE(masina_montaj, 'General')), '\\s+', ' ', 'g'))
+            )
+            DO UPDATE SET
+                cod_comercial = COALESCE(NULLIF(EXCLUDED.cod_comercial, ''), piese.cod_comercial),
+                subansamblu = COALESCE(NULLIF(EXCLUDED.subansamblu, ''), piese.subansamblu),
+                parametri = COALESCE(NULLIF(EXCLUDED.parametri, ''), piese.parametri),
+                pret_achizitie = CASE WHEN EXCLUDED.pret_achizitie > 0 THEN EXCLUDED.pret_achizitie ELSE piese.pret_achizitie END,
+                valuta_achizitie = COALESCE(NULLIF(EXCLUDED.valuta_achizitie, ''), piese.valuta_achizitie),
+                furnizor = COALESCE(NULLIF(EXCLUDED.furnizor, ''), piese.furnizor),
+                locatie_stoc = COALESCE(NULLIF(EXCLUDED.locatie_stoc, ''), piese.locatie_stoc),
+                link_furnizor = COALESCE(NULLIF(EXCLUDED.link_furnizor, ''), piese.link_furnizor),
+                actualizat_la = CURRENT_TIMESTAMP
         """
-        params = (
-            data["denumire"],
-            data.get("cod_producator"),
-            data.get("cod_comercial"),
-            masina_val,
-            data.get("subansamblu"),
-            data.get("parametri", ""),
-            data.get("pret_achizitie", 0.00),
-            valuta,
-            data.get("link_furnizor", ""),
-            str(data.get("termen_livrare") or "1").strip(),
-            stare_cmd,
-        )
         cls().execute(query, params)
         cls._goleste_cache_piese()
-        logger.info(f"Piesă adăugată: {data['denumire']} ({masina_val}, {valuta}, {stare_cmd})")
+        logger.info(f"Piesă salvată/deduplicată: {params[0]} ({params[3]}, {params[7]})")
+
+    @classmethod
+    def upsert_batch(cls, items: Iterable[dict[str, Any]]) -> int:
+        cls._asigura_coloane_piese()
+        batch_params: list[tuple[Any, ...]] = []
+        for item in items:
+            if not isinstance(item, dict) or not normalizeaza_text_compact(item.get("denumire")):
+                continue
+            batch_params.append(cls._pregateste_payload(item))
+
+        if not batch_params:
+            return 0
+
+        query = """
+            INSERT INTO piese (
+                denumire, cod_producator, cod_comercial, masina_montaj,
+                subansamblu, parametri, pret_achizitie, valuta_achizitie,
+                furnizor, locatie_stoc, link_furnizor, termen_livrare, stare_comandata,
+                actualizat_la
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+            ON CONFLICT (
+                LOWER(REGEXP_REPLACE(TRIM(COALESCE(denumire, '')), '\\s+', ' ', 'g')),
+                LOWER(REGEXP_REPLACE(TRIM(COALESCE(cod_producator, '')), '\\s+', ' ', 'g')),
+                LOWER(REGEXP_REPLACE(TRIM(COALESCE(masina_montaj, 'General')), '\\s+', ' ', 'g'))
+            )
+            DO NOTHING
+        """
+        with db_cursor() as cur:
+            cur.executemany(query, batch_params)
+            inserted_cnt = cur.rowcount or 0
+
+        if inserted_cnt > 0:
+            cls._goleste_cache_piese()
+        return inserted_cnt
 
     @classmethod
     def update(cls, piesa_id: int, data: dict):
         cls._asigura_coloane_piese()
-        valuta = str(data.get("valuta_achizitie") or "RON").strip().upper()
-        if valuta not in ("RON", "EUR", "USD"):
-            valuta = "RON"
-        masina_val = str(data.get("masina_montaj") or "").strip() or "General"
-        stare_cmd = _normalizeaza_stare_comanda(data.get("stare_comandata"))
+        params = cls._pregateste_payload(data)
         query = """
             UPDATE piese
             SET denumire=%s, cod_producator=%s, cod_comercial=%s, masina_montaj=%s,
                 subansamblu=%s, parametri=%s, pret_achizitie=%s, valuta_achizitie=%s,
-                link_furnizor=%s, termen_livrare=%s, stare_comandata=%s
+                furnizor=%s, locatie_stoc=%s, link_furnizor=%s, termen_livrare=%s,
+                stare_comandata=%s, actualizat_la=CURRENT_TIMESTAMP
             WHERE id=%s
         """
-        params = (
-            data["denumire"],
-            data.get("cod_producator"),
-            data.get("cod_comercial"),
-            masina_val,
-            data.get("subansamblu"),
-            data.get("parametri", ""),
-            data.get("pret_achizitie", 0.00),
-            valuta,
-            data.get("link_furnizor", ""),
-            str(data.get("termen_livrare") or "1").strip(),
-            stare_cmd,
-            int(piesa_id),
-        )
-        cls().execute(query, params)
+        cls().execute(query, (*params, int(piesa_id)))
         cls._goleste_cache_piese()
-        logger.info(f"Piesa #{piesa_id} a fost actualizată ({masina_val}, {valuta}, {stare_cmd}).")
+        logger.info(f"Piesa #{piesa_id} actualizată.")
 
     @classmethod
     def update_stare_comandata(cls, piesa_id: int, stare_noua: str):
         cls._asigura_coloane_piese()
         stare_cmd = _normalizeaza_stare_comanda(stare_noua)
         cls().execute(
-            "UPDATE piese SET stare_comandata=%s WHERE id=%s",
+            "UPDATE piese SET stare_comandata=%s, actualizat_la=CURRENT_TIMESTAMP WHERE id=%s",
             (stare_cmd, int(piesa_id)),
         )
         cls._goleste_cache_piese()
-        logger.info(f"Piesa #{piesa_id} -> stare comandă: {stare_cmd}")
 
     @classmethod
     def delete(cls, piesa_id: int):

@@ -23,6 +23,20 @@ logging.basicConfig(
 logger = logging.getLogger("NexIndCMMS")
 
 
+MAX_DOC_SIZE_MB: int = int(os.getenv("MAX_DOC_SIZE_MB", "25"))
+OPT_CATEGORII_DOCUMENTE_MASINA: tuple[str, ...] = (
+    "Schemă electrică",
+    "Desen mecanic",
+    "Manual / PDF",
+    "Poză",
+    "Altele",
+)
+EXTENSII_PERMISE_MASINA: tuple[str, ...] = (
+    "pdf", "png", "jpg", "jpeg", "webp", "dxf", "dwg", "step", "stp", "xlsx", "xls", "doc", "docx", "txt"
+)
+
+
+
 @st.cache_resource
 def init_connection_pool():
     try:

@@ -10,7 +10,11 @@ import streamlit as st
 from repositories.documentatie_repository import DocumentatieRepository
 from repositories.firme_repository import FirmeRepository
 from repositories.masini_repository import MasiniRepository
-from repositories.piese_repository import PieseRepository, _normalizeaza_stare_comanda
+from repositories.piese_repository import (
+    PieseRepository,
+    _normalizeaza_stare_comanda,
+    normalizeaza_text_compact,
+)
 from repositories.reparatii_electronice_repository import ReparatiiElectroniceRepository
 from repositories.setari_repository import SetariRepository
 from services.pdf_service import genereaza_pdf_electronic
@@ -39,7 +43,6 @@ def _normalizeaza_cantitate(val, implicit: float = 1.0) -> float:
 
 
 def _cauta_docs_electronice(termen: str, masina_id=None) -> list[dict]:
-    """Caută în indexul de documentație după subansamblu, cod, componente sau utilaj."""
     q = str(termen or "").strip().lower()
     try:
         toate_doc = DocumentatieRepository.get_all() or []
@@ -74,12 +77,12 @@ def _formateaza_componente_index(comp_lista: list[dict]) -> str:
     for c in comp_lista:
         if not isinstance(c, dict):
             continue
-        den = str(c.get(COL_COMP_DEN) or "").strip()
+        den = normalizeaza_text_compact(c.get(COL_COMP_DEN))
         if not den:
             continue
         cant = _normalizeaza_cantitate(c.get(COL_COMP_CANT), 1.0)
         cant_txt = f" x{cant:g}" if cant != 1.0 else ""
-        stare_c = str(c.get(COL_COMP_STARE) or "").strip()
+        stare_c = normalizeaza_text_compact(c.get(COL_COMP_STARE))
         detalii = f"{cant_txt} ({stare_c})" if stare_c else cant_txt
         parti.append(f"{den}{detalii}")
     return ", ".join(parti)
@@ -99,10 +102,10 @@ def _parseaza_componente_json(raw_comp) -> list[dict]:
 
     normalizate = []
     for r in raw_list:
-        den = str(r.get(COL_COMP_DEN) or "").strip()
+        den = normalizeaza_text_compact(r.get(COL_COMP_DEN))
         if not den:
             continue
-        stare = str(r.get(COL_COMP_STARE) or OPT_STARI_COMP[0]).strip()
+        stare = normalizeaza_text_compact(r.get(COL_COMP_STARE)) or OPT_STARI_COMP[0]
         if stare not in OPT_STARI_COMP:
             stare = OPT_STARI_COMP[0]
         normalizate.append({
@@ -119,52 +122,30 @@ def sincronizeaza_componente_in_piese_generale(
     subansamblu_electronic: str = "",
     sursa_info: str = "",
 ) -> int:
-    """
-    Introduce în tabelul unic `piese` componentele din raportul de reparații electronice
-    (denumire, cod, proprietati, subansamblul electronic, cantitate).
-    """
+    """Introduce în catalogul unic `piese` componentele din reparațiile electronice în batch."""
     if not componente_list:
         return 0
 
-    masina_curata = str(masina_nume or "General").strip() or "General"
-    subansamblu_curat = str(subansamblu_electronic or "").strip()
+    masina_curata = normalizeaza_text_compact(masina_nume) or "General"
+    subansamblu_curat = normalizeaza_text_compact(subansamblu_electronic)
+    batch_payload: list[dict] = []
 
-    piese_existente = PieseRepository.get_all() or []
-    chei_existente = {
-        (
-            str(p.get("masina_montaj") or "General").strip().lower(),
-            " ".join(str(p.get("denumire") or "").strip().lower().split()),
-        )
-        for p in piese_existente
-        if str(p.get("denumire") or "").strip()
-    }
-
-    adaugate = 0
     for comp in componente_list:
         if not isinstance(comp, dict):
             continue
-        den = " ".join(
-            str(
-                comp.get("Componenta / Cod / Parametri")
-                or comp.get("Componenta")
-                or comp.get("denumire")
-                or ""
-            ).split()
-        ).strip()
+        den = normalizeaza_text_compact(
+            comp.get("Componenta / Cod / Parametri") or comp.get("Componenta") or comp.get("denumire")
+        )
         if not den:
             continue
 
-        cod = str(comp.get("Cod") or comp.get("cod_producator") or "").strip()
-        prop = str(comp.get("Parametri") or comp.get("Proprietati") or comp.get("Observatii") or "").strip()
+        cod = normalizeaza_text_compact(comp.get("Cod") or comp.get("cod_producator"))
+        prop = normalizeaza_text_compact(comp.get("Parametri") or comp.get("Proprietati") or comp.get("Observatii"))
         cant = _normalizeaza_cantitate(comp.get("Cantitate"), 1.0)
         stare = _normalizeaza_stare_comanda(comp.get("Stare") or comp.get("stare_comandata") or "De căutat")
 
-        cheie = (masina_curata.lower(), den.lower())
-        if cheie in chei_existente:
-            continue
-
         detalii_lista = [p for p in [prop, f"Cantitate: {cant:g}", sursa_info] if p]
-        PieseRepository.insert({
+        batch_payload.append({
             "denumire": den,
             "cod_producator": cod,
             "cod_comercial": cod,
@@ -176,15 +157,8 @@ def sincronizeaza_componente_in_piese_generale(
             "termen_livrare": "1",
             "stare_comandata": stare,
         })
-        chei_existente.add(cheie)
-        adaugate += 1
 
-    if adaugate > 0:
-        try:
-            PieseRepository.get_all.clear()
-        except Exception:
-            pass
-    return adaugate
+    return PieseRepository.upsert_batch(batch_payload)
 
 
 def _widget_key(camp: str) -> str:
@@ -582,7 +556,7 @@ def render_reparatii_electronice():
 
                 componente_valide = []
                 for _, r_c in df_comp_cur.iterrows():
-                    den_c = str(r_c.get(COL_COMP_DEN) or "").strip()
+                    den_c = normalizeaza_text_compact(r_c.get(COL_COMP_DEN))
                     if not den_c:
                         continue
                     stare_c = str(r_c.get(COL_COMP_STARE) or OPT_STARI_COMP[0]).strip()

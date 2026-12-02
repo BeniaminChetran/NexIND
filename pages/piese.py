@@ -10,12 +10,16 @@ from repositories.masini_repository import MasiniRepository
 from repositories.necesar_piese_repository import NecesarPieseRepository
 from repositories.piese_repository import (
     OPTIUNI_STARE_COMANDA,
+    VALUTE_PERMISE,
     PieseRepository,
+    _normalizeaza_pret,
     _normalizeaza_stare_comanda,
+    _normalizeaza_valuta,
+    normalizeaza_cheie_piesa,
+    normalizeaza_text_compact,
 )
 from repositories.reparatii_electronice_repository import ReparatiiElectroniceRepository
 from repositories.reparatii_repository import ReparatiiRepository
-
 
 COLOANE_MAPATE = {
     "denumire": "Denumire",
@@ -29,6 +33,7 @@ COLOANE_MAPATE = {
     "termen_livrare": "Termen Livrare (zile)",
     "stare_comandata": "Stare Comandată",
     "furnizor": "Furnizor",
+    "locatie_stoc": "Locație Stoc",
     "link_furnizor": "Link Furnizor",
 }
 
@@ -59,12 +64,6 @@ def _curata_cache_piese():
             pass
 
 
-def _cheie_unica_reper(denumire: str, cod_producator: str) -> tuple[str, str]:
-    den_norm = " ".join(str(denumire or "").lower().split())
-    cod_norm = " ".join(str(cod_producator or "").lower().split())
-    return (den_norm, cod_norm)
-
-
 def _extrage_lista_dict_din_camp(val_raw) -> list[dict]:
     if not val_raw:
         return []
@@ -86,54 +85,62 @@ def _extrage_lista_dict_din_camp(val_raw) -> list[dict]:
     return []
 
 
-def _sincronizeaza_din_toate_sectiunile() -> dict:
-    """Importă piesele din Rapoarte Service, Reparații Electronice și Necesar Teren fără duplicate (denumire + cod_producator)."""
+def _sincronizeaza_din_toate_sectiunile() -> dict[str, int]:
+    """Importă și deduplică piesele din Rapoarte Service, Reparații Electronice și Necesar Teren prin batch upsert."""
     piese_existente = PieseRepository.get_all() or []
-    chei_existente: set[tuple[str, str]] = set()
-    for p in piese_existente:
-        den_ex = str(p.get("denumire") or "").strip()
-        if not den_ex:
-            continue
-        cod_ex = str(p.get("cod_producator") or p.get("cod_comercial") or "").strip()
-        chei_existente.add(_cheie_unica_reper(den_ex, cod_ex))
+    chei_existente = {
+        normalizeaza_cheie_piesa(
+            p.get("denumire"),
+            p.get("cod_producator") or p.get("cod_comercial") or "",
+            p.get("masina_montaj") or "General",
+        )
+        for p in piese_existente
+        if normalizeaza_text_compact(p.get("denumire"))
+    }
 
-    adaugate_service = 0
-    adaugate_el = 0
-    adaugate_teren = 0
+    batch_service: list[dict] = []
+    batch_el: list[dict] = []
+    batch_teren: list[dict] = []
 
-    def _insereaza_daca_nou(
-        den: str,
-        cod: str = "",
-        masina: str = "General",
-        subansamblu: str = "",
-        parametri: str = "",
+    def _colecteaza(
+        bucket: list[dict],
+        den,
+        cod="",
+        masina="General",
+        subansamblu="",
+        parametri="",
+        pret=0.0,
+        valuta="RON",
+        furnizor="",
+        locatie="",
         stare_raw=None,
-    ) -> bool:
-        den_clean = " ".join(str(den or "").split()).strip()
+    ):
+        den_clean = normalizeaza_text_compact(den)
         if not den_clean:
-            return False
-        cod_clean = " ".join(str(cod or "").split()).strip()
-        cheie = _cheie_unica_reper(den_clean, cod_clean)
+            return
+        cod_clean = normalizeaza_text_compact(cod)
+        mas_clean = normalizeaza_text_compact(masina) or "General"
+        cheie = normalizeaza_cheie_piesa(den_clean, cod_clean, mas_clean)
         if cheie in chei_existente:
-            return False
+            return
 
-        PieseRepository.insert({
+        chei_existente.add(cheie)
+        bucket.append({
             "denumire": den_clean,
             "cod_producator": cod_clean,
             "cod_comercial": cod_clean,
-            "masina_montaj": str(masina or "General").strip() or "General",
-            "subansamblu": str(subansamblu or "").strip(),
-            "parametri": str(parametri or "").strip(),
-            "pret_achizitie": 0.0,
-            "valuta_achizitie": "RON",
+            "masina_montaj": mas_clean,
+            "subansamblu": normalizeaza_text_compact(subansamblu),
+            "parametri": normalizeaza_text_compact(parametri),
+            "pret_achizitie": _normalizeaza_pret(pret, 0.0),
+            "valuta_achizitie": _normalizeaza_valuta(valuta, "RON"),
+            "furnizor": normalizeaza_text_compact(furnizor),
+            "locatie_stoc": normalizeaza_text_compact(locatie),
             "termen_livrare": "1",
             "stare_comandata": _normalizeaza_stare_comanda(stare_raw or "De căutat"),
         })
-        chei_existente.add(cheie)
-        return True
 
-    # 1. Din Rapoarte de Service (ReparatiiRepository)
-    rapoarte_service = ReparatiiRepository.get_all() or []
+    # 1. Rapoarte Service
     campuri_lista_service = (
         "piese_json",
         "piese_schimbate_json",
@@ -143,17 +150,13 @@ def _sincronizeaza_din_toate_sectiunile() -> dict:
         "piese_schimbate",
         "piese_necesare",
     )
-    for rep in rapoarte_service:
+    for rep in (ReparatiiRepository.get_all() or []):
         if not isinstance(rep, dict):
             continue
-        masina_srv = str(
-            rep.get("masina_nume")
-            or rep.get("masina")
-            or rep.get("utilaj")
-            or rep.get("echipament")
-            or "General"
-        ).strip() or "General"
-        subansamblu_srv = str(rep.get("subansamblu") or rep.get("piesa_subansamblu") or "").strip()
+        masina_srv = normalizeaza_text_compact(
+            rep.get("masina_nume") or rep.get("masina") or rep.get("utilaj") or rep.get("echipament")
+        ) or "General"
+        subansamblu_srv = normalizeaza_text_compact(rep.get("subansamblu") or rep.get("piesa_subansamblu"))
 
         gasit_in_lista = False
         for camp in campuri_lista_service:
@@ -162,83 +165,87 @@ def _sincronizeaza_din_toate_sectiunile() -> dict:
                 continue
             gasit_in_lista = True
             for item in lista_items:
-                den = (
-                    item.get("denumire")
-                    or item.get("denumire_piesa")
-                    or item.get("Denumire")
-                    or item.get("piesa")
-                    or item.get("Piesa")
-                    or item.get("Componenta / Cod / Parametri")
-                    or item.get("Componenta")
-                    or ""
+                _colecteaza(
+                    batch_service,
+                    den=(
+                        item.get("denumire")
+                        or item.get("denumire_piesa")
+                        or item.get("Denumire")
+                        or item.get("piesa")
+                        or item.get("Piesa")
+                        or item.get("Componenta / Cod / Parametri")
+                        or item.get("Componenta")
+                        or ""
+                    ),
+                    cod=item.get("cod_producator") or item.get("cod") or item.get("Cod") or item.get("cod_comercial") or "",
+                    masina=masina_srv,
+                    subansamblu=subansamblu_srv,
+                    parametri=item.get("parametri") or item.get("Parametri") or item.get("Proprietati") or item.get("observatii") or "",
+                    pret=item.get("pret_achizitie") or item.get("pret") or 0.0,
+                    valuta=item.get("valuta_achizitie") or item.get("valuta") or "RON",
+                    furnizor=item.get("furnizor") or "",
+                    locatie=item.get("locatie_stoc") or item.get("locatie") or "",
+                    stare_raw=item.get("stare_comandata") or item.get("status_comanda") or item.get("Stare"),
                 )
-                cod = (
-                    item.get("cod_producator")
-                    or item.get("cod")
-                    or item.get("Cod")
-                    or item.get("cod_comercial")
-                    or ""
-                )
-                prop = (
-                    item.get("parametri")
-                    or item.get("Parametri")
-                    or item.get("Proprietati")
-                    or item.get("observatii")
-                    or item.get("Observatii")
-                    or ""
-                )
-                stare = item.get("stare_comandata") or item.get("status_comanda") or item.get("Stare")
-                if _insereaza_daca_nou(den, cod, masina_srv, subansamblu_srv, prop, stare):
-                    adaugate_service += 1
 
         if not gasit_in_lista:
             for camp_txt in ("piese_schimbate", "piese_necesare", "denumire_piesa"):
                 val_txt = rep.get(camp_txt)
                 if isinstance(val_txt, str) and val_txt.strip() and not val_txt.strip().startswith(("[", "{")):
-                    cod_rep = str(rep.get("cod_producator") or rep.get("cod_piesa") or "").strip()
+                    cod_rep = normalizeaza_text_compact(rep.get("cod_producator") or rep.get("cod_piesa"))
                     parti = [x.strip() for x in val_txt.replace(";", "\n").splitlines() if x.strip()]
                     for p_txt in parti:
-                        cod_curent = cod_rep if len(parti) == 1 else ""
-                        if _insereaza_daca_nou(p_txt, cod_curent, masina_srv, subansamblu_srv, ""):
-                            adaugate_service += 1
+                        _colecteaza(
+                            batch_service,
+                            den=p_txt,
+                            cod=(cod_rep if len(parti) == 1 else ""),
+                            masina=masina_srv,
+                            subansamblu=subansamblu_srv,
+                        )
 
-    # 2. Din Reparații Electronice (ReparatiiElectroniceRepository)
-    fise_el = ReparatiiElectroniceRepository.get_all() or []
-    for f in fise_el:
+    # 2. Reparații Electronice
+    for f in (ReparatiiElectroniceRepository.get_all() or []):
         if not isinstance(f, dict):
             continue
-        subansamblu_el = str(f.get("piesa_subansamblu") or "").strip()
-        masina_el = str(f.get("masina_nume") or "General").strip() or "General"
-        comp_list = _extrage_lista_dict_din_camp(f.get("componente_json"))
-
-        for comp in comp_list:
-            den = (
-                comp.get("Componenta / Cod / Parametri")
-                or comp.get("Componenta")
-                or comp.get("denumire")
-                or ""
+        subansamblu_el = normalizeaza_text_compact(f.get("piesa_subansamblu"))
+        masina_el = normalizeaza_text_compact(f.get("masina_nume")) or "General"
+        for comp in _extrage_lista_dict_din_camp(f.get("componente_json")):
+            _colecteaza(
+                batch_el,
+                den=comp.get("Componenta / Cod / Parametri") or comp.get("Componenta") or comp.get("denumire") or "",
+                cod=comp.get("Cod") or comp.get("cod_producator") or "",
+                masina=masina_el,
+                subansamblu=subansamblu_el,
+                parametri=comp.get("Parametri") or comp.get("Proprietati") or comp.get("Observatii") or "",
+                stare_raw=comp.get("Stare") or comp.get("stare_comandata"),
             )
-            cod = comp.get("Cod") or comp.get("cod_producator") or ""
-            prop = comp.get("Parametri") or comp.get("Proprietati") or comp.get("Observatii") or ""
-            stare = comp.get("Stare") or comp.get("stare_comandata")
-            if _insereaza_daca_nou(den, cod, masina_el, subansamblu_el, prop, stare):
-                adaugate_el += 1
 
-    # 3. Din Necesar Piese Teren (NecesarPieseRepository)
-    necesar_rows = NecesarPieseRepository.get_all(include_ofertate=True) or []
-    for nr in necesar_rows:
+    # 3. Necesar Teren
+    for nr in (NecesarPieseRepository.get_all(include_ofertate=True) or []):
         if not isinstance(nr, dict):
             continue
-        den = nr.get("denumire_piesa") or nr.get("denumire") or ""
-        cod = nr.get("cod_producator") or ""
-        mas = nr.get("masina") or "General"
-        client = str(nr.get("firma_client") or "").strip()
-        prio = str(nr.get("prioritate_piesa") or "").strip()
-        obs = str(nr.get("observatii") or "").strip()
-        meta_txt = " | ".join(x for x in (f"Client: {client}" if client else "", f"Prioritate: {prio}" if prio else "", obs) if x)
-        stare = nr.get("status_comanda") or nr.get("stare_comandata")
-        if _insereaza_daca_nou(den, cod, mas, "", meta_txt, stare):
-            adaugate_teren += 1
+        client = normalizeaza_text_compact(nr.get("firma_client"))
+        prio = normalizeaza_text_compact(nr.get("prioritate_piesa"))
+        obs = normalizeaza_text_compact(nr.get("observatii"))
+        meta_txt = " | ".join(
+            x for x in (f"Client: {client}" if client else "", f"Prioritate: {prio}" if prio else "", obs) if x
+        )
+        _colecteaza(
+            batch_teren,
+            den=nr.get("denumire_piesa") or nr.get("denumire") or "",
+            cod=nr.get("cod_producator") or "",
+            masina=nr.get("masina") or "General",
+            parametri=meta_txt,
+            pret=nr.get("pret_estimat") or 0.0,
+            valuta=nr.get("valuta") or "RON",
+            furnizor=nr.get("furnizor_piesa") or "",
+            locatie=nr.get("locatie_piesa") or "",
+            stare_raw=nr.get("status_comanda") or nr.get("stare_comandata"),
+        )
+
+    adaugate_service = PieseRepository.upsert_batch(batch_service)
+    adaugate_el = PieseRepository.upsert_batch(batch_el)
+    adaugate_teren = PieseRepository.upsert_batch(batch_teren)
 
     if adaugate_service or adaugate_el or adaugate_teren:
         _curata_cache_piese()
@@ -248,17 +255,6 @@ def _sincronizeaza_din_toate_sectiunile() -> dict:
         "electronica": adaugate_el,
         "teren": adaugate_teren,
     }
-
-
-def _este_gol(val) -> bool:
-    if val is None:
-        return True
-    try:
-        if pd.isna(val):
-            return True
-    except Exception:
-        pass
-    return str(val).strip() == ""
 
 
 def _construieste_df_catalog(piese_filtrate: list[dict]) -> tuple[pd.DataFrame, dict[str, str]]:
@@ -281,12 +277,7 @@ def _construieste_df_catalog(piese_filtrate: list[dict]) -> tuple[pd.DataFrame, 
     ui_to_db: dict[str, str] = {}
     col_ui_list: list[str] = []
     for col_db in ordonate_db:
-        if col_db == "id":
-            col_ui = "id"
-        elif col_db in COLOANE_MAPATE:
-            col_ui = COLOANE_MAPATE[col_db]
-        else:
-            col_ui = col_db
+        col_ui = "id" if col_db == "id" else COLOANE_MAPATE.get(col_db, col_db)
         if col_ui in ui_to_db:
             col_ui = f"{col_ui} ({col_db})"
         ui_to_db[col_ui] = col_db
@@ -303,19 +294,17 @@ def _construieste_df_catalog(piese_filtrate: list[dict]) -> tuple[pd.DataFrame, 
                 except (TypeError, ValueError):
                     item[col_ui] = val
             elif col_db == "pret_achizitie":
-                item[col_ui] = float(val or 0.0)
+                item[col_ui] = _normalizeaza_pret(val, 0.0)
             elif col_db == "valuta_achizitie":
-                item[col_ui] = str(val or "RON").strip().upper() or "RON"
+                item[col_ui] = _normalizeaza_valuta(val, "RON")
             elif col_db == "masina_montaj":
-                item[col_ui] = str(val or "General").strip() or "General"
+                item[col_ui] = normalizeaza_text_compact(val) or "General"
             elif col_db == "termen_livrare":
-                item[col_ui] = str(val or "1").strip() or "1"
+                item[col_ui] = normalizeaza_text_compact(val) or "1"
             elif col_db == "stare_comandata":
                 item[col_ui] = _normalizeaza_stare_comanda(val)
-            elif col_db in ("denumire", "cod_producator", "cod_comercial", "subansamblu", "parametri", "furnizor", "link_furnizor"):
-                item[col_ui] = "" if _este_gol(val) else str(val).strip()
             else:
-                item[col_ui] = None if _este_gol(val) else val
+                item[col_ui] = normalizeaza_text_compact(val)
         item["Șterge"] = False
         randuri_ui.append(item)
 
@@ -339,7 +328,7 @@ def _configurare_coloane_editor(col_ui_list: list[str], ui_to_db: dict[str, str]
         elif col_db == "pret_achizitie":
             cfg[col_ui] = st.column_config.NumberColumn("Preț Achiziție", min_value=0.0, format="%.2f", width="small")
         elif col_db == "valuta_achizitie":
-            cfg[col_ui] = st.column_config.SelectboxColumn("Valută", options=["RON", "EUR", "USD"], width="small")
+            cfg[col_ui] = st.column_config.SelectboxColumn("Valută", options=list(VALUTE_PERMISE), width="small")
         elif col_db == "stare_comandata":
             cfg[col_ui] = st.column_config.SelectboxColumn("Stare Comandată", options=OPTIUNI_STARE_COMANDA, width="medium")
         elif col_db == "termen_livrare":
@@ -349,42 +338,12 @@ def _configurare_coloane_editor(col_ui_list: list[str], ui_to_db: dict[str, str]
     return cfg
 
 
-def _curata_celula_text(val) -> str:
-    if val is None:
-        return ""
-    try:
-        if pd.isna(val):
-            return ""
-    except Exception:
-        pass
-    s = str(val).strip()
-    return "" if s.lower() in ("none", "nan", "null") else s
-
-
-def _curata_celula_float(val) -> float:
-    if val is None:
-        return 0.0
-    try:
-        if pd.isna(val):
-            return 0.0
-    except Exception:
-        pass
-    s = str(val).strip()
-    if not s or s.lower() in ("none", "nan", "null"):
-        return 0.0
-    try:
-        return float(s.replace(",", "."))
-    except (TypeError, ValueError):
-        return 0.0
-
-
 @st.fragment
 def render_catalog_general_piese(acces_permis: bool):
     st.subheader("📦 Catalog General Piese (Adăugare, Editare & Ștergere)")
     st.caption(
-        "Sunt afișate **toate coloanele** din baza de date. Poți **edita** sau **goli** orice celulă, "
-        "**adăuga** rânduri noi la finalul tabelului sau **șterge** repere (prin bifa `🗑️ Șterge` sau ștergere rând în tabel), "
-        "apoi apeși **Salvează Modificările**."
+        "Poți **edita** sau **goli** orice celulă, **adăuga** rânduri noi la finalul tabelului sau **șterge** repere "
+        "(prin bifa `🗑️ Șterge`), apoi apeși **Salvează Modificările**."
     )
 
     st.session_state.setdefault("piese_editor_rev", 0)
@@ -407,8 +366,8 @@ def render_catalog_general_piese(acces_permis: bool):
     with c_rem:
         if st.session_state.get("piese_auto_sync_done", False):
             st.info(
-                "💡 **Reminder:** Sincronizarea automată a rulat deja la prima deschidere din această sesiune. "
-                "Dacă ai adăugat piese între timp în alte pagini, apasă **«🔄 Actualizează / Importă Piese»**."
+                "💡 Sincronizarea automată a rulat la prima deschidere din sesiune. "
+                "Apasă **«🔄 Actualizează / Importă Piese»** pentru actualizări noi."
             )
 
     piese_all = PieseRepository.get_all() or []
@@ -422,12 +381,12 @@ def render_catalog_general_piese(acces_permis: bool):
     with f1:
         q_cautare = st.text_input(
             "Caută în toate coloanele",
-            placeholder="ex: releu, 24V, encoder, cod...",
+            placeholder="ex: releu, 24V, encoder, locație...",
             key="piese_cat_search",
         ).strip().lower()
     with f2:
         opt_mas = ["Toate mașinile"] + sorted({
-            _curata_celula_text(p.get("masina_montaj")) or "General"
+            normalizeaza_text_compact(p.get("masina_montaj")) or "General"
             for p in piese_all
         })
         sel_mas = st.selectbox("Mașină montaj", options=opt_mas, key="piese_cat_masina")
@@ -437,13 +396,13 @@ def render_catalog_general_piese(acces_permis: bool):
 
     df_f = df_raw.copy()
     if sel_mas != "Toate mașinile" and "masina_montaj" in df_f.columns:
-        df_f = df_f[df_f["masina_montaj"].apply(lambda x: _curata_celula_text(x) or "General") == sel_mas]
+        df_f = df_f[df_f["masina_montaj"].apply(lambda x: normalizeaza_text_compact(x) or "General") == sel_mas]
     if sel_stare != "Toate stările" and "stare_comandata" in df_f.columns:
         df_f = df_f[df_f["stare_comandata"].apply(_normalizeaza_stare_comanda) == sel_stare]
     if q_cautare:
         mask = pd.Series(False, index=df_f.index)
         for col in df_f.columns:
-            mask = mask | df_f[col].apply(_curata_celula_text).str.lower().str.contains(q_cautare, na=False)
+            mask = mask | df_f[col].apply(normalizeaza_text_compact).str.lower().str.contains(q_cautare, na=False)
         df_f = df_f[mask]
 
     piese_filtrate = df_f.to_dict(orient="records")
@@ -487,12 +446,9 @@ def render_catalog_general_piese(acces_permis: bool):
                     if col_name in df_lucru.columns:
                         df_lucru.at[idx, col_name] = "" if new_val is None else new_val
 
-        deleted_indices = set()
-        for idx_del in (state_ed.get("deleted_rows") or []):
-            try:
-                deleted_indices.add(int(idx_del))
-            except (TypeError, ValueError):
-                pass
+        deleted_indices = {
+            int(i) for i in (state_ed.get("deleted_rows") or []) if str(i).isdigit()
+        }
 
         nr_mod = 0
         nr_del = 0
@@ -516,52 +472,43 @@ def render_catalog_general_piese(acces_permis: bool):
                 if col_db == "id":
                     continue
                 if not acces_permis and col_db in COLOANE_PRETINSE_FARA_ACCES:
-                    if col_db == "pret_achizitie":
-                        payload_upd[col_db] = _curata_celula_float(orig_row.get(col_ui))
-                    else:
-                        payload_upd[col_db] = _curata_celula_text(orig_row.get(col_ui))
+                    payload_upd[col_db] = (
+                        _normalizeaza_pret(orig_row.get(col_ui), 0.0)
+                        if col_db == "pret_achizitie"
+                        else normalizeaza_text_compact(orig_row.get(col_ui))
+                    )
                     continue
 
                 if col_db == "pret_achizitie":
-                    val_noua = _curata_celula_float(row_curent.get(col_ui))
-                    val_veche = _curata_celula_float(orig_row.get(col_ui))
+                    val_noua = _normalizeaza_pret(row_curent.get(col_ui), 0.0)
+                    val_veche = _normalizeaza_pret(orig_row.get(col_ui), 0.0)
                     payload_upd[col_db] = val_noua
                     if abs(val_noua - val_veche) > 1e-6:
                         schimbat = True
                 elif col_db == "valuta_achizitie":
-                    val_noua = (_curata_celula_text(row_curent.get(col_ui)) or "RON").upper()
-                    val_veche = (_curata_celula_text(orig_row.get(col_ui)) or "RON").upper()
-                    payload_upd[col_db] = val_noua
-                    if val_noua != val_veche:
-                        schimbat = True
-                elif col_db == "masina_montaj":
-                    val_noua = _curata_celula_text(row_curent.get(col_ui)) or "General"
-                    val_veche = _curata_celula_text(orig_row.get(col_ui)) or "General"
-                    payload_upd[col_db] = val_noua
-                    if val_noua != val_veche:
-                        schimbat = True
-                elif col_db == "termen_livrare":
-                    val_noua = _curata_celula_text(row_curent.get(col_ui)) or "1"
-                    val_veche = _curata_celula_text(orig_row.get(col_ui)) or "1"
+                    val_noua = _normalizeaza_valuta(row_curent.get(col_ui), "RON")
+                    val_veche = _normalizeaza_valuta(orig_row.get(col_ui), "RON")
                     payload_upd[col_db] = val_noua
                     if val_noua != val_veche:
                         schimbat = True
                 elif col_db == "stare_comandata":
-                    val_noua = _normalizeaza_stare_comanda(_curata_celula_text(row_curent.get(col_ui)))
-                    val_veche = _normalizeaza_stare_comanda(_curata_celula_text(orig_row.get(col_ui)))
+                    val_noua = _normalizeaza_stare_comanda(row_curent.get(col_ui))
+                    val_veche = _normalizeaza_stare_comanda(orig_row.get(col_ui))
                     payload_upd[col_db] = val_noua
                     if val_noua != val_veche:
                         schimbat = True
                 else:
-                    val_noua = _curata_celula_text(row_curent.get(col_ui))
-                    val_veche = _curata_celula_text(orig_row.get(col_ui))
+                    val_noua = normalizeaza_text_compact(row_curent.get(col_ui))
+                    val_veche = normalizeaza_text_compact(orig_row.get(col_ui))
+                    if col_db in ("masina_montaj", "termen_livrare") and not val_noua:
+                        val_noua = "General" if col_db == "masina_montaj" else "1"
                     payload_upd[col_db] = val_noua
                     if val_noua != val_veche:
                         schimbat = True
 
             if not payload_upd.get("denumire"):
                 erori_validare += 1
-                st.warning(f"⚠️ Reperul ID {pid} nu poate avea «Denumire» goală (pentru a-l șterge complet, folosește bifa 🗑️).")
+                st.warning(f"⚠️ Reperul ID {pid} nu poate avea «Denumire» goală.")
                 continue
 
             if schimbat:
@@ -577,22 +524,23 @@ def render_catalog_general_piese(acces_permis: bool):
                 if col_db == "id":
                     continue
                 if col_db == "pret_achizitie":
-                    payload_nou[col_db] = _curata_celula_float(new_row.get(col_ui)) if acces_permis else 0.0
+                    payload_nou[col_db] = _normalizeaza_pret(new_row.get(col_ui), 0.0) if acces_permis else 0.0
                 elif col_db == "valuta_achizitie":
-                    payload_nou[col_db] = (_curata_celula_text(new_row.get(col_ui)) or "RON").upper() if acces_permis else "RON"
-                elif col_db == "masina_montaj":
-                    payload_nou[col_db] = _curata_celula_text(new_row.get(col_ui)) or "General"
-                elif col_db == "termen_livrare":
-                    payload_nou[col_db] = _curata_celula_text(new_row.get(col_ui)) or "1"
+                    payload_nou[col_db] = _normalizeaza_valuta(new_row.get(col_ui), "RON") if acces_permis else "RON"
                 elif col_db == "stare_comandata":
-                    payload_nou[col_db] = _normalizeaza_stare_comanda(_curata_celula_text(new_row.get(col_ui)))
+                    payload_nou[col_db] = _normalizeaza_stare_comanda(new_row.get(col_ui))
                 else:
-                    payload_nou[col_db] = _curata_celula_text(new_row.get(col_ui))
+                    txt_n = normalizeaza_text_compact(new_row.get(col_ui))
+                    if col_db == "masina_montaj" and not txt_n:
+                        txt_n = "General"
+                    elif col_db == "termen_livrare" and not txt_n:
+                        txt_n = "1"
+                    payload_nou[col_db] = txt_n
 
             if not payload_nou.get("denumire"):
                 if any(v not in ("", 0.0, "General", "RON", "1", "De căutat") for v in payload_nou.values()):
                     erori_validare += 1
-                    st.warning("⚠️ Un rând nou adăugat în tabel nu are «Denumire» și nu a fost salvat.")
+                    st.warning("⚠️ Un rând nou adăugat nu are «Denumire» și nu a fost salvat.")
                 continue
 
             PieseRepository.insert(payload_nou)
@@ -613,9 +561,9 @@ def render_catalog_general_piese(acces_permis: bool):
 def render_adaugare_piesa_noua(masini_all: list[dict], acces_permis: bool):
     st.subheader("➕ Adaugă Piesă Nouă în Catalog")
     opt_masini = ["General"] + sorted({
-        str(m.get("denumire") or "").strip()
+        normalizeaza_text_compact(m.get("denumire"))
         for m in (masini_all or [])
-        if str(m.get("denumire") or "").strip()
+        if normalizeaza_text_compact(m.get("denumire"))
     })
 
     with st.form("form_adauga_piesa_catalog_unic", clear_on_submit=True):
@@ -639,36 +587,43 @@ def render_adaugare_piesa_noua(masini_all: list[dict], acces_permis: bool):
         with c7:
             pret = st.number_input("Preț achiziție", min_value=0.0, value=0.0, step=1.0, format="%.2f", disabled=not acces_permis)
         with c8:
-            valuta = st.selectbox("Valută", options=["RON", "EUR", "USD"], disabled=not acces_permis)
+            valuta = st.selectbox("Valută", options=list(VALUTE_PERMISE), disabled=not acces_permis)
         with c9:
             termen = st.text_input("Termen livrare (zile)", value="1")
         with c10:
             stare_cmd = st.selectbox("Stare comandă", options=OPTIUNI_STARE_COMANDA, index=0)
 
+        f_col1, f_col2 = st.columns(2)
+        with f_col1:
+            furnizor_txt = st.text_input("Furnizor", disabled=not acces_permis)
+        with f_col2:
+            locatie_txt = st.text_input("Locație stoc / raft / depozit")
+
         link_furn = st.text_input(
-            "Furnizor / link furnizor",
-            placeholder="ex: nume furnizor sau URL produs...",
+            "Link furnizor (URL produs)",
             disabled=not acces_permis,
         )
         salveaza = st.form_submit_button("💾 Salvează în Catalog", type="primary")
 
     if salveaza:
-        den_clean = " ".join(str(den or "").split()).strip()
+        den_clean = normalizeaza_text_compact(den)
         if not den_clean:
             st.error("⚠️ Denumirea piesei este obligatorie.")
             return
         try:
             PieseRepository.insert({
                 "denumire": den_clean,
-                "cod_producator": str(cod_p or "").strip(),
-                "cod_comercial": str(cod_c or "").strip(),
+                "cod_producator": normalizeaza_text_compact(cod_p),
+                "cod_comercial": normalizeaza_text_compact(cod_c),
                 "masina_montaj": mas,
-                "subansamblu": str(sub or "").strip(),
-                "parametri": str(prop or "").strip(),
-                "pret_achizitie": float(pret or 0.0) if acces_permis else 0.0,
-                "valuta_achizitie": valuta if acces_permis else "RON",
-                "link_furnizor": str(link_furn or "").strip() if acces_permis else "",
-                "termen_livrare": str(termen or "1").strip() or "1",
+                "subansamblu": normalizeaza_text_compact(sub),
+                "parametri": normalizeaza_text_compact(prop),
+                "pret_achizitie": _normalizeaza_pret(pret, 0.0) if acces_permis else 0.0,
+                "valuta_achizitie": _normalizeaza_valuta(valuta, "RON") if acces_permis else "RON",
+                "furnizor": normalizeaza_text_compact(furnizor_txt) if acces_permis else "",
+                "locatie_stoc": normalizeaza_text_compact(locatie_txt),
+                "link_furnizor": normalizeaza_text_compact(link_furn) if acces_permis else "",
+                "termen_livrare": normalizeaza_text_compact(termen) or "1",
                 "stare_comandata": stare_cmd,
             })
             _curata_cache_piese()

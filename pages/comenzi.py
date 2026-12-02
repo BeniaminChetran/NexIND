@@ -12,7 +12,10 @@ from repositories.necesar_piese_repository import NecesarPieseRepository
 from repositories.piese_repository import (
     OPTIUNI_STARE_COMANDA,
     PieseRepository,
+    _normalizeaza_pret,
     _normalizeaza_stare_comanda,
+    _normalizeaza_valuta,
+    normalizeaza_text_compact,
 )
 from repositories.reparatii_repository import ReparatiiRepository
 
@@ -23,6 +26,7 @@ STARI_VALIDE_LOW = frozenset({
     "de căutat", "de cautat",
     "de ofertat",
     "comandată", "comandata",
+    "ofertată", "ofertata",
     "în așteptare", "in asteptare",
     "anulată", "anulata",
 })
@@ -31,6 +35,7 @@ STARI_DE_COMANDAT_RAW = frozenset({"de comandat", "necesara", "necesare"})
 
 CHEI_FURNIZOR = (
     "furnizor",
+    "furnizor_piesa",
     "nume_furnizor",
     "furnizor_principal",
     "supplier",
@@ -46,26 +51,12 @@ CHEI_DENUMIRE_COMP = (
 )
 
 
-def _norm_text(val: Any, default: str = "") -> str:
-    if val is None:
-        return default
-    text = " ".join(str(val).strip().lower().split())
-    return text if text else default
-
-
-def _clean_str(val: Any, default: str = "") -> str:
-    if val is None:
-        return default
-    s = str(val).strip()
-    return s if s else default
-
-
 def _to_float(val: Any, default: float = 1.0) -> float:
     if val is None or isinstance(val, bool):
         return default
     try:
-        num = float(val)
-        return num if pd.notna(num) else default
+        num = float(str(val).strip().replace(",", "."))
+        return num if pd.notna(num) and num > 0 else default
     except (TypeError, ValueError):
         return default
 
@@ -77,9 +68,7 @@ def _to_int_or_none(val: Any) -> int | None:
         if pd.isna(val):
             return None
         s = str(val).strip()
-        if not s:
-            return None
-        return int(float(s))
+        return int(float(s)) if s else None
     except (TypeError, ValueError):
         return None
 
@@ -94,13 +83,11 @@ def _parse_json_list(raw_val: Any) -> list[dict[str, Any]]:
             items = json.loads(s)
         except Exception:
             return []
-    if not isinstance(items, list):
-        return []
-    return [it for it in items if isinstance(it, dict)]
+    return [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
 
 
 def _normalizeaza_stare_comanda_sigur(stare_raw: Any, fallback: str = "De comandat") -> str:
-    txt = _clean_str(stare_raw)
+    txt = normalizeaza_text_compact(stare_raw)
     if not txt:
         return _normalizeaza_stare_comanda(fallback)
     if txt.lower() in STARI_DE_COMANDAT_RAW:
@@ -110,7 +97,7 @@ def _normalizeaza_stare_comanda_sigur(stare_raw: Any, fallback: str = "De comand
 
 def _extrage_furnizor_piesa(piesa_row: dict[str, Any]) -> str:
     for k in CHEI_FURNIZOR:
-        val = _clean_str(piesa_row.get(k))
+        val = normalizeaza_text_compact(piesa_row.get(k))
         if val:
             return val
     return "Fără furnizor setat"
@@ -118,7 +105,7 @@ def _extrage_furnizor_piesa(piesa_row: dict[str, Any]) -> str:
 
 def _extrage_denumire_comp(item: dict[str, Any]) -> str:
     for k in CHEI_DENUMIRE_COMP:
-        val = _clean_str(item.get(k))
+        val = normalizeaza_text_compact(item.get(k))
         if val:
             return val
     return ""
@@ -133,7 +120,7 @@ def _actualizeaza_stare_in_raport_json(
     if tabela not in ("reparatii", "reparatii_electronice"):
         return False
     camp_json = "piese_json" if tabela == "reparatii" else "componente_json"
-    den_target = _norm_text(den_piesa)
+    den_target = normalizeaza_text_compact(den_piesa).lower()
     if not den_target:
         return False
 
@@ -149,12 +136,10 @@ def _actualizeaza_stare_in_raport_json(
 
         modificat = False
         for item in items:
-            den_item_norm = _norm_text(_extrage_denumire_comp(item))
+            den_item_norm = _extrage_denumire_comp(item).lower()
             if not den_item_norm:
                 continue
-            if den_item_norm == den_target or (
-                den_target in den_item_norm or den_item_norm in den_target
-            ):
+            if den_item_norm == den_target or (den_target in den_item_norm or den_item_norm in den_target):
                 if tabela == "reparatii_electronice":
                     item["Stare"] = stare_noua
                 elif tabela == "reparatii":
@@ -167,55 +152,71 @@ def _actualizeaza_stare_in_raport_json(
                 f"UPDATE {tabela} SET {camp_json} = %s WHERE id = %s",
                 (json.dumps(items, ensure_ascii=False), int(record_id)),
             )
-            if hasattr(c, "connection") and hasattr(c.connection, "commit"):
-                c.connection.commit()
     return modificat
 
 
 @st.cache_data(ttl=120)
-def _incarca_catalog_piese() -> tuple[dict[str, str], dict[str, int | None], dict[str, str]]:
+def _incarca_catalog_piese() -> tuple[
+    dict[str, str],
+    dict[str, int | None],
+    dict[str, str],
+    dict[str, str],
+    dict[str, tuple[float, str]],
+]:
     piese_db = PieseRepository.get_all() or []
     furnizor_map: dict[str, str] = {}
     piesa_id_by_name: dict[str, int | None] = {}
     stare_catalog_by_name: dict[str, str] = {}
+    locatie_by_name: dict[str, str] = {}
+    pret_valuta_by_name: dict[str, tuple[float, str]] = {}
 
     for p in piese_db:
         if not isinstance(p, dict):
             continue
-        den = _clean_str(p.get("denumire") or p.get("nume"))
+        den = normalizeaza_text_compact(p.get("denumire") or p.get("nume"))
         if not den:
             continue
-        cheie = _norm_text(den)
+        cheie = den.lower()
         furnizor_map[cheie] = _extrage_furnizor_piesa(p)
         piesa_id_by_name[cheie] = _to_int_or_none(p.get("id"))
         stare_catalog_by_name[cheie] = _normalizeaza_stare_comanda_sigur(
             p.get("stare_comandata"), fallback="De comandat"
         )
+        locatie_by_name[cheie] = normalizeaza_text_compact(p.get("locatie_stoc"))
+        pret_valuta_by_name[cheie] = (
+            _normalizeaza_pret(p.get("pret_achizitie"), 0.0),
+            _normalizeaza_valuta(p.get("valuta_achizitie"), "RON"),
+        )
 
-    return furnizor_map, piesa_id_by_name, stare_catalog_by_name
+    return furnizor_map, piesa_id_by_name, stare_catalog_by_name, locatie_by_name, pret_valuta_by_name
 
 
 @st.cache_data(ttl=120)
-def _incarca_sursa_necesar(
-    furnizor_map: dict[str, str],
-    piesa_id_by_name: dict[str, int | None],
-) -> list[dict[str, Any]]:
-    necesar_rows = NecesarPieseRepository.get_all() or []
+def _incarca_date_comenzi_unificate() -> list[dict[str, Any]]:
+    furnizor_map, piesa_id_by_name, stare_catalog_by_name, locatie_by_name, pret_valuta_by_name = (
+        _incarca_catalog_piese()
+    )
     randuri: list[dict[str, Any]] = []
 
-    for np_row in necesar_rows:
+    # 1. Necesar piese teren
+    for np_row in (NecesarPieseRepository.get_all() or []):
         if not isinstance(np_row, dict):
             continue
-        den_np = _clean_str(np_row.get("denumire_piesa"))
+        den_np = normalizeaza_text_compact(np_row.get("denumire_piesa"))
         if not den_np:
             continue
-        cheie = _norm_text(den_np)
+        cheie = den_np.lower()
         rec_id = _to_int_or_none(np_row.get("id"))
-        furnizor_np = _clean_str(np_row.get("furnizor_piesa")) or furnizor_map.get(
+        furnizor_np = normalizeaza_text_compact(np_row.get("furnizor_piesa")) or furnizor_map.get(
             cheie, "Fără furnizor setat"
         )
+        loc_np = normalizeaza_text_compact(np_row.get("locatie_piesa")) or locatie_by_name.get(cheie, "-") or "-"
+        pret_cat, val_cat = pret_valuta_by_name.get(cheie, (0.0, "RON"))
+        pret_np = _normalizeaza_pret(np_row.get("pret_estimat"), pret_cat)
+        val_np = _normalizeaza_valuta(np_row.get("valuta"), val_cat)
+
         randuri.append({
-            "_uid": f"necesar_piese:{rec_id}:{_norm_text(den_np)}:{len(randuri)}",
+            "_uid": f"necesar_piese:{rec_id}:{cheie}:{len(randuri)}",
             "_necesar_id": rec_id,
             "_piesa_id": _to_int_or_none(np_row.get("piesa_id")) or piesa_id_by_name.get(cheie),
             "_sursa_tbl": "necesar_piese",
@@ -223,63 +224,46 @@ def _incarca_sursa_necesar(
             "Furnizor": furnizor_np,
             "Piesă": den_np,
             "Cantitate": _to_float(np_row.get("cantitate"), default=1.0),
+            "Preț Estimat": pret_np,
+            "Valută": val_np,
+            "Locație": loc_np,
             "Status Comandă": _normalizeaza_stare_comanda_sigur(
                 np_row.get("status_comanda"), fallback="De comandat"
             ),
             "Sursă": "Teren / Necesar",
-            "Firmă": _clean_str(np_row.get("firma_client"), default="-"),
-            "Mașină": _clean_str(np_row.get("masina"), default="-"),
+            "Firmă": normalizeaza_text_compact(np_row.get("firma_client")) or "-",
+            "Mașină": normalizeaza_text_compact(np_row.get("masina")) or "-",
             "Raport": f"NP #{rec_id}" if rec_id is not None else "NP #-",
         })
 
-    return randuri
-
-
-@st.cache_data(ttl=120)
-def _incarca_sursa_reparatii(
-    furnizor_map: dict[str, str],
-    piesa_id_by_name: dict[str, int | None],
-    stare_catalog_by_name: dict[str, str],
-) -> list[dict[str, Any]]:
-    rapoarte = ReparatiiRepository.get_all() or []
-    randuri: list[dict[str, Any]] = []
-
-    for r in rapoarte:
+    # 2. Reparații utilaje
+    for r in (ReparatiiRepository.get_all() or []):
         if not isinstance(r, dict):
             continue
         rec_id = _to_int_or_none(r.get("id"))
-        piese_raw = r.get("piese_valide")
-        if not piese_raw:
-            piese_raw = r.get("piese_json")
-        items = _parse_json_list(piese_raw)
-
-        firma_txt = _clean_str(r.get("firma"), default="-")
-        masina_txt = _clean_str(r.get("masina"), default="-")
+        items = _parse_json_list(r.get("piese_valide") or r.get("piese_json"))
+        firma_txt = normalizeaza_text_compact(r.get("firma")) or "-"
+        masina_txt = normalizeaza_text_compact(r.get("masina")) or "-"
         raport_txt = f"#{rec_id}" if rec_id is not None else "#-"
 
         for item in items:
-            den_piesa = _clean_str(item.get("Piesa") or item.get("piesa") or item.get("denumire"))
+            den_piesa = _extrage_denumire_comp(item)
             if not den_piesa:
                 continue
-            tip_piesa = _clean_str(item.get("Tip") or item.get("tip"))
-            stare_item = _clean_str(item.get("stare_comandata") or item.get("Stare") or tip_piesa)
-            if (
-                stare_item.lower() not in STARI_VALIDE_LOW
-                and tip_piesa.lower() not in STARI_VALIDE_LOW
-            ):
+            tip_piesa = normalizeaza_text_compact(item.get("Tip") or item.get("tip"))
+            stare_item = normalizeaza_text_compact(
+                item.get("stare_comandata") or item.get("Stare") or tip_piesa
+            )
+            if stare_item.lower() not in STARI_VALIDE_LOW and tip_piesa.lower() not in STARI_VALIDE_LOW:
                 continue
 
-            cant = item.get("Cantitate")
-            if cant is None:
-                cant = item.get("cantitate", 1.0)
-
-            cheie = _norm_text(den_piesa)
-            if stare_item:
-                stare_curenta = _normalizeaza_stare_comanda_sigur(stare_item, fallback="De comandat")
-            elif cheie in stare_catalog_by_name:
-                stare_curenta = stare_catalog_by_name[cheie]
-            else:
-                stare_curenta = "De comandat"
+            cheie = den_piesa.lower()
+            stare_curenta = (
+                _normalizeaza_stare_comanda_sigur(stare_item, fallback="De comandat")
+                if stare_item
+                else stare_catalog_by_name.get(cheie, "De comandat")
+            )
+            pret_cat, val_cat = pret_valuta_by_name.get(cheie, (0.0, "RON"))
 
             randuri.append({
                 "_uid": f"reparatii:{rec_id}:{cheie}:{len(randuri)}",
@@ -289,7 +273,10 @@ def _incarca_sursa_reparatii(
                 "_sursa_rec_id": rec_id,
                 "Furnizor": furnizor_map.get(cheie, "Fără furnizor setat"),
                 "Piesă": den_piesa,
-                "Cantitate": _to_float(cant, default=1.0),
+                "Cantitate": _to_float(item.get("Cantitate") or item.get("cantitate"), default=1.0),
+                "Preț Estimat": _normalizeaza_pret(item.get("Pret") or item.get("pret_achizitie"), pret_cat),
+                "Valută": _normalizeaza_valuta(item.get("Moneda") or item.get("valuta_achizitie"), val_cat),
+                "Locație": locatie_by_name.get(cheie, "-") or "-",
                 "Status Comandă": stare_curenta,
                 "Sursă": "Mașini",
                 "Firmă": firma_txt,
@@ -297,14 +284,7 @@ def _incarca_sursa_reparatii(
                 "Raport": raport_txt,
             })
 
-    return randuri
-
-
-@st.cache_data(ttl=120)
-def _incarca_sursa_electronice(
-    furnizor_map: dict[str, str],
-    piesa_id_by_name: dict[str, int | None],
-) -> list[dict[str, Any]]:
+    # 3. Reparații electronice
     try:
         with db_cursor() as c:
             c.execute(
@@ -319,29 +299,23 @@ def _incarca_sursa_electronice(
     except Exception:
         fise_el = []
 
-    randuri: list[dict[str, Any]] = []
     for f_el in fise_el:
         rec_id = _to_int_or_none(f_el.get("id"))
-        items = _parse_json_list(f_el.get("componente_json"))
-        firma_txt = _clean_str(f_el.get("firma_nume"), default="-")
-        masina_txt = _clean_str(
-            f_el.get("masina_nume") or f_el.get("piesa_subansamblu"), default="-"
-        )
+        firma_txt = normalizeaza_text_compact(f_el.get("firma_nume")) or "-"
+        masina_txt = normalizeaza_text_compact(f_el.get("masina_nume") or f_el.get("piesa_subansamblu")) or "-"
         raport_txt = f"EL #{rec_id}" if rec_id is not None else "EL #-"
 
-        for comp in items:
+        for comp in _parse_json_list(f_el.get("componente_json")):
             den_comp = _extrage_denumire_comp(comp)
             if not den_comp:
                 continue
-            stare_comp = _clean_str(comp.get("stare_comandata") or comp.get("Stare"))
+            stare_comp = normalizeaza_text_compact(comp.get("stare_comandata") or comp.get("Stare"))
             if stare_comp.lower() not in STARI_VALIDE_LOW:
                 continue
 
-            cant_c = comp.get("Cantitate")
-            if cant_c is None:
-                cant_c = comp.get("cantitate", 1.0)
+            cheie = den_comp.lower()
+            pret_cat, val_cat = pret_valuta_by_name.get(cheie, (0.0, "RON"))
 
-            cheie = _norm_text(den_comp)
             randuri.append({
                 "_uid": f"reparatii_electronice:{rec_id}:{cheie}:{len(randuri)}",
                 "_necesar_id": None,
@@ -350,27 +324,16 @@ def _incarca_sursa_electronice(
                 "_sursa_rec_id": rec_id,
                 "Furnizor": furnizor_map.get(cheie, "Fără furnizor setat"),
                 "Piesă": den_comp,
-                "Cantitate": _to_float(cant_c, default=1.0),
-                "Status Comandă": _normalizeaza_stare_comanda_sigur(
-                    stare_comp, fallback="De comandat"
-                ),
+                "Cantitate": _to_float(comp.get("Cantitate") or comp.get("cantitate"), default=1.0),
+                "Preț Estimat": pret_cat,
+                "Valută": val_cat,
+                "Locație": locatie_by_name.get(cheie, "-") or "-",
+                "Status Comandă": _normalizeaza_stare_comanda_sigur(stare_comp, fallback="De comandat"),
                 "Sursă": "Electronică",
                 "Firmă": firma_txt,
                 "Mașină": masina_txt,
                 "Raport": raport_txt,
             })
-
-    return randuri
-
-
-def _incarca_date_comenzi_unificate() -> list[dict[str, Any]]:
-    furnizor_map, piesa_id_by_name, stare_catalog_by_name = _incarca_catalog_piese()
-    randuri: list[dict[str, Any]] = []
-    randuri.extend(_incarca_sursa_necesar(furnizor_map, piesa_id_by_name))
-    randuri.extend(
-        _incarca_sursa_reparatii(furnizor_map, piesa_id_by_name, stare_catalog_by_name)
-    )
-    randuri.extend(_incarca_sursa_electronice(furnizor_map, piesa_id_by_name))
 
     for idx, r in enumerate(randuri, start=1):
         r["_row_id"] = idx
@@ -379,9 +342,6 @@ def _incarca_date_comenzi_unificate() -> list[dict[str, Any]]:
 
 def _goleste_cache_comenzi() -> None:
     _incarca_date_comenzi_unificate.clear()
-    _incarca_sursa_necesar.clear()
-    _incarca_sursa_reparatii.clear()
-    _incarca_sursa_electronice.clear()
     _incarca_catalog_piese.clear()
     for repo_cls in (PieseRepository, NecesarPieseRepository, ReparatiiRepository):
         get_all_fn = getattr(repo_cls, "get_all", None)
@@ -419,7 +379,7 @@ def _salveaza_stari_modificate(
                         )
 
     orig_map = {
-        _clean_str(r.get("_uid")): _normalizeaza_stare_comanda_sigur(r.get("Status Comandă"))
+        normalizeaza_text_compact(r.get("_uid")): _normalizeaza_stare_comanda_sigur(r.get("Status Comandă"))
         for _, r in df_editor_init.iterrows()
     }
 
@@ -427,7 +387,7 @@ def _salveaza_stari_modificate(
     erori: list[str] = []
 
     for _, row in df_final.iterrows():
-        uid = _clean_str(row.get("_uid"))
+        uid = normalizeaza_text_compact(row.get("_uid"))
         if not uid:
             continue
         stare_noua = _normalizeaza_stare_comanda_sigur(row.get("Status Comandă"))
@@ -436,11 +396,11 @@ def _salveaza_stari_modificate(
             continue
 
         meta = meta_map.get(uid) or {}
-        sursa_tbl = _clean_str(meta.get("_sursa_tbl"))
+        sursa_tbl = normalizeaza_text_compact(meta.get("_sursa_tbl"))
         necesar_id = _to_int_or_none(meta.get("_necesar_id"))
         piesa_id = _to_int_or_none(meta.get("_piesa_id"))
         sursa_rec_id = _to_int_or_none(meta.get("_sursa_rec_id"))
-        den_piesa = _clean_str(row.get("Piesă"))
+        den_piesa = normalizeaza_text_compact(row.get("Piesă"))
 
         salvat = False
         try:
@@ -459,9 +419,7 @@ def _salveaza_stari_modificate(
                     PieseRepository.update_stare_comandata(piesa_id, stare_noua)
                     salvat = True
                 if not salvat:
-                    erori.append(
-                        f"Nu s-a putut actualiza poziția '{den_piesa}' în {sursa_tbl}."
-                    )
+                    erori.append(f"Nu s-a putut actualiza poziția '{den_piesa}' în {sursa_tbl}.")
             else:
                 erori.append(f"Sursă necunoscută '{sursa_tbl}' pentru '{den_piesa}'.")
         except Exception as e:
@@ -485,9 +443,7 @@ def render_comenzi() -> None:
 
     randuri = _incarca_date_comenzi_unificate()
     if not randuri:
-        st.info(
-            "Nu există piese înregistrate pentru comenzi către furnizori sau solicitări de la clienți."
-        )
+        st.info("Nu există piese înregistrate pentru comenzi către furnizori sau solicitări de la clienți.")
         return
 
     df = pd.DataFrame(randuri)
@@ -509,13 +465,13 @@ def render_comenzi() -> None:
             key="comenzi_filtru_stare",
         )
     with c4:
-        cautare_txt = _norm_text(
+        cautare_txt = normalizeaza_text_compact(
             st.text_input(
-                "Caută piesă / client / mașină",
-                placeholder="ex: rulment, firmă, cod...",
+                "Caută piesă / client / mașină / locație",
+                placeholder="ex: rulment, firmă, raft...",
                 key="comenzi_cautare_txt",
             )
-        )
+        ).lower()
 
     mask = pd.Series(True, index=df.index)
     if filtru_sursa != "Toate":
@@ -530,6 +486,7 @@ def render_comenzi() -> None:
             | df["Firmă"].str.lower().str.contains(cautare_txt, case=False, regex=False, na=False)
             | df["Mașină"].str.lower().str.contains(cautare_txt, case=False, regex=False, na=False)
             | df["Furnizor"].str.lower().str.contains(cautare_txt, case=False, regex=False, na=False)
+            | df["Locație"].str.lower().str.contains(cautare_txt, case=False, regex=False, na=False)
         )
 
     df_f = df[mask]
@@ -544,13 +501,8 @@ def render_comenzi() -> None:
 
     with tab_furnizori:
         st.markdown("##### 📊 Centralizator Cantități Către Furnizori")
-        st.caption(
-            "Cantitățile sunt însumate pe **Status Comandă**, **Furnizor** și **Piesă**, "
-            "incluzând cererile cumulate de la mai mulți clienți sau rapoarte."
-        )
-
         df_sum = (
-            df_f.groupby(["Status Comandă", "Furnizor", "Piesă"], as_index=False)["Cantitate"]
+            df_f.groupby(["Status Comandă", "Furnizor", "Piesă", "Valută", "Locație"], as_index=False)["Cantitate"]
             .sum()
             .sort_values(["Status Comandă", "Furnizor", "Piesă"])
         )
@@ -568,9 +520,9 @@ def render_comenzi() -> None:
                 "Status Comandă": st.column_config.TextColumn("Status Comandă", width="medium"),
                 "Furnizor": st.column_config.TextColumn("Furnizor", width="medium"),
                 "Piesă": st.column_config.TextColumn("Piesă", width="large"),
-                "Cantitate": st.column_config.NumberColumn(
-                    "Cantitate Totală", format="%.2f", width="small"
-                ),
+                "Cantitate": st.column_config.NumberColumn("Cantitate Totală", format="%.2f", width="small"),
+                "Valută": st.column_config.TextColumn("Valută", width="small"),
+                "Locație": st.column_config.TextColumn("Locație", width="medium"),
             },
         )
 
@@ -596,6 +548,9 @@ def render_comenzi() -> None:
             "Mașină",
             "Piesă",
             "Cantitate",
+            "Preț Estimat",
+            "Valută",
+            "Locație",
             "Status Comandă",
             "Furnizor",
             "Sursă",
@@ -609,13 +564,19 @@ def render_comenzi() -> None:
             hide_index=True,
             num_rows="fixed",
             use_container_width=True,
-            disabled=["_uid", "Firmă", "Mașină", "Piesă", "Cantitate", "Furnizor", "Sursă", "Raport"],
+            disabled=[
+                "_uid", "Firmă", "Mașină", "Piesă", "Cantitate",
+                "Preț Estimat", "Valută", "Locație", "Furnizor", "Sursă", "Raport",
+            ],
             column_config={
                 "_uid": None,
                 "Firmă": st.column_config.TextColumn("Firmă", width="medium"),
                 "Mașină": st.column_config.TextColumn("Mașină", width="medium"),
                 "Piesă": st.column_config.TextColumn("Piesă", width="large"),
                 "Cantitate": st.column_config.NumberColumn("Cantitate", format="%.2f", width="small"),
+                "Preț Estimat": st.column_config.NumberColumn("Preț Estimat", format="%.2f", width="small"),
+                "Valută": st.column_config.TextColumn("Valută", width="small"),
+                "Locație": st.column_config.TextColumn("Locație", width="medium"),
                 "Status Comandă": st.column_config.SelectboxColumn(
                     "Status Comandă",
                     options=OPTIUNI_STARE_COMANDA,
@@ -631,7 +592,7 @@ def render_comenzi() -> None:
         if st.button("💾 Actualizează Stările Comenzilor", type="primary", key="btn_comenzi_save_stari"):
             meta_map: dict[str, dict[str, Any]] = {}
             for _, r in df_cli.iterrows():
-                uid = _clean_str(r.get("_uid"))
+                uid = normalizeaza_text_compact(r.get("_uid"))
                 if uid and uid not in meta_map:
                     meta_map[uid] = {
                         "_necesar_id": r.get("_necesar_id"),
