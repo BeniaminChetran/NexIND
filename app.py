@@ -407,6 +407,7 @@ MENIU_STRUCTURA = {
     },
     "💼 3. Oferte & Comercial": {
         "💼 Oferte de preț": ("pages.oferte", "render_oferte"),
+        "📜 Istoric Oferte & Comenzi": ("pages.istoric_oferte_comenzi", "render_istoric_oferte_comenzi"),
         "🧮 Calculator Prețuri Vânzare": ("pages.simulator_preturi", "render_simulator_preturi"),
         "📦 Comenzi (Furnizori & Clienți)": ("pages.comenzi", "render_comenzi"),
     },
