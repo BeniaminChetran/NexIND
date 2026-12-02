@@ -47,10 +47,17 @@ def _asigura_schema_necesar_piese_once() -> bool:
     return True
 
 
-def _normalizeaza_prioritate(val: Any) -> str:
+def normalizeaza_prioritate_piesa(val: Any) -> str:
     s = str(val or "").strip().lower()
-    return "Urgent" if s in ("urgent", "urgenta", "urgență", "ridicata", "ridicată", "high") else PRIORITATE_DEFAULT
+    return (
+        "Urgent"
+        if s in ("urgent", "urgenta", "urgență", "ridicata", "ridicată", "high")
+        else PRIORITATE_DEFAULT
+    )
 
+
+def _normalizeaza_prioritate(val: Any) -> str:
+    return normalizeaza_prioritate_piesa(val)
 
 def _normalizeaza_valuta_np(val: Any) -> str:
     v = str(val or "RON").strip().upper()
