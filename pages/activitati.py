@@ -5,12 +5,17 @@
 import logging
 import threading
 from datetime import datetime
+from urllib.parse import quote
 import pandas as pd
 import streamlit as st
 from repositories.documentatie_repository import DocumentatieRepository
 from repositories.firme_repository import FirmeRepository
 from repositories.masini_repository import MasiniRepository
-from repositories.piese_repository import PieseRepository
+from repositories.piese_repository import (
+    PieseRepository,
+    normalizeaza_cuvinte_incrucisate,
+    normalizeaza_text_compact,
+)
 from repositories.reparatii_repository import ReparatiiRepository
 from repositories.setari_repository import SetariRepository
 from services.email_service import trimite_email_raport
@@ -51,9 +56,9 @@ def _get_masini_by_firma_cached(firma_id) -> list[dict]:
 
 
 @st.cache_data(ttl=30, show_spinner=False)
-def _get_piese_catalog_cached() -> list[str]:
+def _get_piese_detaliate_cached() -> list[dict]:
     piese = PieseRepository.get_all() or []
-    return [p["denumire"] for p in piese if isinstance(p, dict) and p.get("denumire")]
+    return [p for p in piese if isinstance(p, dict) and normalizeaza_text_compact(p.get("denumire"))]
 
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -142,7 +147,9 @@ def _reseteaza_stare_raport_salvat() -> None:
 
 def _init_sau_reseteaza_act_draft(tehnician_def: str) -> None:
     reset_draft("act_draft", _defaults_activitati(tehnician_def), "act_cnt")
-    st.session_state["df_piese_editor"] = pd.DataFrame(columns=["Piesa", "Cantitate", "Tip"])
+    st.session_state["df_piese_editor"] = pd.DataFrame(
+        columns=["Piesa", "Cantitate", "Tip", "Furnizor"]
+    )
     st.session_state["act_editor_counter"] = st.session_state.get("act_editor_counter", 0) + 1
     st.session_state.pop("_act_ctx_aplicat", None)
 
@@ -202,6 +209,43 @@ def _sincronizeaza_piese_activitate() -> pd.DataFrame:
 
     st.session_state["df_piese_editor"] = df_work
     return df_work
+
+
+def _adauga_piesa_in_df_activitate(
+    denumire_piesa: str,
+    cantitate: float,
+    tip_piesa: str,
+    furnizor_piesa: str,
+) -> None:
+    den_clean = normalizeaza_text_compact(denumire_piesa)
+    if not den_clean:
+        return
+    df_curr = st.session_state.get("df_piese_editor")
+    if not isinstance(df_curr, pd.DataFrame):
+        df_curr = pd.DataFrame(columns=["Piesa", "Cantitate", "Tip", "Furnizor"])
+    for col in ("Piesa", "Cantitate", "Tip", "Furnizor"):
+        if col not in df_curr.columns:
+            df_curr[col] = ""
+
+    nou_rand = pd.DataFrame([{
+        "Piesa": den_clean,
+        "Cantitate": max(0.1, float(cantitate or 1.0)),
+        "Tip": tip_piesa or "Inlocuita",
+        "Furnizor": normalizeaza_text_compact(furnizor_piesa) or "Depozit",
+    }])
+    st.session_state["df_piese_editor"] = pd.concat([df_curr, nou_rand], ignore_index=True)
+    st.session_state["act_editor_counter"] = st.session_state.get("act_editor_counter", 0) + 1
+
+
+def _render_cod_bare_vizual(cod_text: str) -> None:
+    cod_curat = normalizeaza_text_compact(cod_text)
+    if not cod_curat:
+        st.caption("Cod de bare: *nesetat*")
+        return
+    # Reprezentare vizuală curată pentru scanare / identificare rapidă în depozit
+    svg_url = f"https://bwipjs-api.metafloor.com/?bcid=code128&text={quote(cod_curat)}&scale=2&height=10&includetext"
+    st.markdown(f"🏷️ **Cod de bare:** `{cod_curat}`")
+    st.image(svg_url, caption=f"Code128: {cod_curat}", use_container_width=False)
 
 
 def _cauta_docs_rapide_interventie(termen: str, masina_id=None) -> list[dict]:
@@ -290,6 +334,226 @@ def _ruleaza_sync_fundal(payload: dict) -> None:
 # ----------------------------------
 
 @_fragment
+def _render_sectiune_piese_interventie(sel_masina: str, piese_detaliate: list[dict]) -> pd.DataFrame:
+    """Zona de piese situată sub Simptom și înainte de Defect & Soluție."""
+    st.markdown("##### 🔩 Piese Utilizate / Înlocuite / Necesare (Căutare, Stoc, Locație & Cod de Bare)")
+
+    c_search1, c_search2 = st.columns([2.2, 1.3])
+    with c_search1:
+        q_piesa = st.text_input(
+            "Caută piesă după denumire, parametri sau cod",
+            placeholder="ex: 24v, festo, encoder, 6 bar, rulment...",
+            key="act_cautare_piesa_txt",
+        )
+    with c_search2:
+        filtru_masina_piesa = st.selectbox(
+            "Filtru utilaj piesă",
+            options=["Mașina selectată / General", "Toate mașinile"],
+            key="act_filtru_masina_piesa",
+        )
+
+    q_low = normalizeaza_text_compact(q_piesa).lower()
+    q_tokens = set(normalizeaza_cuvinte_incrucisate(q_piesa).split())
+    masina_low = normalizeaza_text_compact(sel_masina).lower() if sel_masina != OPT_MASINA_IMPLICIT else ""
+
+    piese_filtrate: list[dict] = []
+    for p in piese_detaliate:
+        if filtru_masina_piesa == "Mașina selectată / General" and masina_low:
+            m_p = str(p.get("masina_montaj") or "").lower()
+            if masina_low not in m_p and "general" not in m_p and m_p.strip() != "":
+                continue
+
+        blob = " ".join([
+            str(p.get("denumire") or ""),
+            str(p.get("parametri") or ""),
+            str(p.get("cod_producator") or ""),
+            str(p.get("cod_comercial") or ""),
+            str(p.get("masina_montaj") or ""),
+            str(p.get("locatie_stoc") or ""),
+            str(p.get("cod_bare") or ""),
+        ]).lower()
+        p_tokens = set(normalizeaza_cuvinte_incrucisate(blob).split())
+
+        if q_low and (q_low not in blob) and not (q_tokens and q_tokens.issubset(p_tokens)):
+            continue
+        piese_filtrate.append(p)
+
+    if not piese_filtrate:
+        piese_filtrate = piese_detaliate
+
+    opt_piese_den = [p["denumire"] for p in piese_filtrate]
+    piese_by_den = {p["denumire"]: p for p in piese_detaliate}
+
+    if opt_piese_den:
+        s1, s2, s3 = st.columns([2.2, 0.8, 1.0])
+        with s1:
+            piesa_aleasa_den = st.selectbox(
+                "Selectează piesa din catalog",
+                options=opt_piese_den,
+                key="act_piesa_selectata_catalog",
+            )
+        with s2:
+            cant_adaus = st.number_input(
+                "Cant.",
+                min_value=0.1,
+                value=1.0,
+                step=1.0,
+                key="act_cant_adaus_catalog",
+            )
+        with s3:
+            tip_adaus = st.selectbox(
+                "Tip",
+                options=["Inlocuita", "Utilizata", "Necesara", "De Comandat"],
+                key="act_tip_adaus_catalog",
+            )
+
+        p_info = piese_by_den.get(piesa_aleasa_den) or {}
+        stoc_actual = float(p_info.get("stoc_curent") or 0.0)
+        loc_depozit = normalizeaza_text_compact(p_info.get("locatie_stoc")) or "Nespecificată"
+        cod_bare_p = normalizeaza_text_compact(p_info.get("cod_bare"))
+        param_p = normalizeaza_text_compact(p_info.get("parametri"))
+        furn_p = normalizeaza_text_compact(p_info.get("furnizor")) or "Nespecificat"
+
+        stoc_badge = f"`{stoc_actual:g}`" if stoc_actual >= 0 else f"🔴 **`{stoc_actual:g}` (PE MINUS)**"
+        st.info(
+            f"📍 **Locație depozit:** `{loc_depozit}` | 📦 **Stoc curent:** {stoc_badge} | "
+            f"🏭 **Furnizor:** `{furn_p}`"
+            + (f" | ⚙️ **Parametri:** `{param_p}`" if param_p else "")
+        )
+        if cod_bare_p:
+            _render_cod_bare_vizual(cod_bare_p)
+
+        if st.button("➕ Adaugă piesa selectată în listă", key="btn_add_piesa_catalog"):
+            _adauga_piesa_in_df_activitate(
+                denumire_piesa=piesa_aleasa_den,
+                cantitate=cant_adaus,
+                tip_piesa=tip_adaus,
+                furnizor_piesa=furn_p,
+            )
+            st.rerun()
+
+    with st.expander("🆕 Piesă nouă / Furnizată de client (cu verificare anti-duplicat)", expanded=False):
+        n1, n2 = st.columns(2)
+        with n1:
+            den_noua = st.text_input(
+                "Denumire piesă nouă *",
+                placeholder="ex: Electrovalvă 24V DC",
+                key="act_noua_piesa_den",
+            )
+            param_nou = st.text_input(
+                "Parametri / Specificații",
+                placeholder="ex: 24V DC, 5/2, G1/4, 2-8 bar",
+                key="act_noua_piesa_param",
+            )
+            loc_nou = st.text_input(
+                "Locație depozit (dacă e în stoc)",
+                placeholder="ex: Raft B3 - Cutia 12",
+                key="act_noua_piesa_loc",
+            )
+            cod_bare_nou = st.text_input(
+                "Cod de bare (opțional)",
+                key="act_noua_piesa_barcode",
+            )
+        with n2:
+            vine_de_la_client = st.checkbox(
+                "🤝 Piesă furnizată de client (setează Furnizor = 'Client')",
+                value=True,
+                key="act_noua_piesa_de_la_client",
+            )
+            furn_nou = st.text_input(
+                "Furnizor",
+                value="Client" if vine_de_la_client else "",
+                disabled=vine_de_la_client,
+                key="act_noua_piesa_furn",
+            )
+            tip_nou = st.selectbox(
+                "Tip piesă în intervenție",
+                options=["Inlocuita", "Necesara", "Utilizata", "De Comandat"],
+                key="act_noua_piesa_tip",
+            )
+            cant_nou = st.number_input(
+                "Cantitate",
+                min_value=0.1,
+                value=1.0,
+                step=1.0,
+                key="act_noua_piesa_cant",
+            )
+
+        if normalizeaza_text_compact(den_noua):
+            posibile_dup = PieseRepository.gaseste_posibile_duplicate(
+                denumire=den_noua,
+                parametri=param_nou,
+                masina_montaj=sel_masina if sel_masina != OPT_MASINA_IMPLICIT else "",
+            )
+            if posibile_dup:
+                st.warning(
+                    "⚠️ **Posibile piese similare existente în catalog (evită duplicatele cu cuvinte încrucișate):**"
+                )
+                for dup in posibile_dup:
+                    st.caption(
+                        f"• **{dup.get('denumire')}** | Parametri: `{dup.get('parametri') or '-'}` | "
+                        f"Locație: `{dup.get('locatie_stoc') or '-'}` | Stoc: `{dup.get('stoc_curent', 0):g}`"
+                    )
+
+        if st.button("💾 Salvează piesa nouă și adaugă în intervenție", type="primary", key="btn_save_piesa_noua_act"):
+            den_c = normalizeaza_text_compact(den_noua)
+            if not den_c:
+                st.error("⚠️ Completează denumirea piesei.")
+            else:
+                furn_final = "Client" if vine_de_la_client else (normalizeaza_text_compact(furn_nou) or "Fără furnizor setat")
+                stare_cmd_init = "De comandat" if tip_nou in ("Necesara", "De Comandat") else "De căutat"
+                try:
+                    PieseRepository.insert({
+                        "denumire": den_c,
+                        "masina_montaj": sel_masina if sel_masina != OPT_MASINA_IMPLICIT else "General",
+                        "parametri": normalizeaza_text_compact(param_nou),
+                        "furnizor": furn_final,
+                        "locatie_stoc": normalizeaza_text_compact(loc_nou),
+                        "cod_bare": normalizeaza_text_compact(cod_bare_nou),
+                        "stoc_curent": 0.0,
+                        "stare_comandata": stare_cmd_init,
+                    })
+                    _get_piese_detaliate_cached.clear()
+                    _adauga_piesa_in_df_activitate(
+                        denumire_piesa=den_c,
+                        cantitate=cant_nou,
+                        tip_piesa=tip_nou,
+                        furnizor_piesa=furn_final,
+                    )
+                    st.success(f"✅ Piesă salvată (`{furn_final}`) și adăugată în intervenție.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"❌ Eroare la salvarea piesei: {exc}")
+
+    if "df_piese_editor" not in st.session_state:
+        st.session_state["df_piese_editor"] = pd.DataFrame(
+            columns=["Piesa", "Cantitate", "Tip", "Furnizor"]
+        )
+
+    _sincronizeaza_piese_activitate()
+    opt_toate_piese = [p["denumire"] for p in piese_detaliate]
+
+    edited_df = st.data_editor(
+        st.session_state["df_piese_editor"],
+        num_rows="dynamic",
+        column_config={
+            "Piesa": st.column_config.SelectboxColumn("Piesă", options=opt_toate_piese, required=True),
+            "Cantitate": st.column_config.NumberColumn("Cantitate", min_value=0.1, default=1.0),
+            "Tip": st.column_config.SelectboxColumn(
+                "Tip",
+                options=["Inlocuita", "Utilizata", "Necesara", "De Comandat"],
+                required=True,
+            ),
+            "Furnizor": st.column_config.TextColumn("Furnizor (ex: Client)", default="Depozit"),
+        },
+        key=f"act_editor_piese_{st.session_state.get('act_editor_counter', 0)}",
+        use_container_width=True,
+    )
+    st.session_state["df_piese_editor"] = edited_df
+    return edited_df
+
+
+@_fragment
 def _render_consultare_rapida_docs(cod_eroare_curent: str, masina_id_sel) -> None:
     with st.expander("📚 Consultare rapidă Index GDrive (cod eroare / utilaj / simptom)", expanded=False):
         cod_sugerat = "" if cod_eroare_curent == OPT_EROARE_IMPLICIT else cod_eroare_curent
@@ -319,6 +583,13 @@ def _render_consultare_rapida_docs(cod_eroare_curent: str, masina_id_sel) -> Non
 def _render_ecran_raport_salvat(tehnician_def: str) -> None:
     rid_s = st.session_state["ultimul_id_salvat"]
     st.success(f"✅ Raportul #{rid_s} a fost salvat în baza de date! Verifică raportul, apoi confirmă trimiterea pe email.")
+
+    stoc_minus_lista = st.session_state.pop("stoc_trigger_comenzi_flash", None)
+    if stoc_minus_lista:
+        st.warning(
+            "📦 **Trigger Stoc Pe Minus -> Fișa de Comenzi (`pages/comenzi.py`):** "
+            + ", ".join(stoc_minus_lista)
+        )
 
     oferte_gasite = _cauta_oferte_asociate(
         firma=st.session_state.get("ultim_firma_raport", ""),
@@ -575,46 +846,30 @@ def render_activitati() -> None:
         st.caption(f"🛣️ **Km dus-întors (firmă):** `{km_firma_dus_intors:g} km`")
 
     st.markdown("---")
-
-    piese_catalog = _get_piese_catalog_cached()
-    if "df_piese_editor" not in st.session_state:
-        st.session_state["df_piese_editor"] = pd.DataFrame(columns=["Piesa", "Cantitate", "Tip"])
-
-    _sincronizeaza_piese_activitate()
-
-    st.markdown("##### 🔩 Piese Utilizate / Necesare")
-    edited_df = st.data_editor(
-        st.session_state["df_piese_editor"],
-        num_rows="dynamic",
-        column_config={
-            "Piesa": st.column_config.SelectboxColumn("Piesă", options=piese_catalog, required=True),
-            "Cantitate": st.column_config.NumberColumn("Cantitate", min_value=1, default=1),
-            "Tip": st.column_config.SelectboxColumn("Tip", options=["Utilizata", "Inlocuita", "Necesara", "De Comandat"], required=True),
-        },
-        key=f"act_editor_piese_{st.session_state.get('act_editor_counter', 0)}",
-        use_container_width=True,
-    )
-    st.session_state["df_piese_editor"] = edited_df
-
     st.markdown("##### 📋 Detalii Intervenție Tehnică")
+
+    k_titlu, _ = lega_camp("act_draft", "titlu_lucrare", "Intervenție tehnică", "act", "act_cnt")
+    titlu_lucrare = st.text_input(
+        "Titlu",
+        key=k_titlu,
+        on_change=sync_camp,
+        args=("act_draft", k_titlu, "titlu_lucrare"),
+    )
+
+    k_simptom, _ = lega_camp("act_draft", "simptom", "", "act", "act_cnt")
+    simptom = st.text_area(
+        "Simptom",
+        key=k_simptom,
+        on_change=sync_camp,
+        args=("act_draft", k_simptom, "simptom"),
+    )
+
+    # 1. Zona de piese imediat sub Simptom și înainte de Defect & Soluție
+    piese_detaliate = _get_piese_detaliate_cached()
+    edited_df = _render_sectiune_piese_interventie(sel_masina, piese_detaliate)
+
     c1, c2 = st.columns(2)
     with c1:
-        k_titlu, _ = lega_camp("act_draft", "titlu_lucrare", "Intervenție tehnică", "act", "act_cnt")
-        titlu_lucrare = st.text_input(
-            "Titlu",
-            key=k_titlu,
-            on_change=sync_camp,
-            args=("act_draft", k_titlu, "titlu_lucrare"),
-        )
-
-        k_simptom, _ = lega_camp("act_draft", "simptom", "", "act", "act_cnt")
-        simptom = st.text_area(
-            "Simptom",
-            key=k_simptom,
-            on_change=sync_camp,
-            args=("act_draft", k_simptom, "simptom"),
-        )
-
         k_defect, _ = lega_camp("act_draft", "defect", "", "act", "act_cnt")
         defect = st.text_area(
             "Defect",
@@ -746,6 +1001,41 @@ def render_activitati() -> None:
             st.error("⚠️ Nu s-a putut salva raportul în baza de date. Verifică conexiunea și încearcă din nou.")
             return
 
+        # Actualizare stocuri (inclusiv pe minus) și trigger către fișa de comenzi
+        triggere_comanda: list[str] = []
+        for p in piese_valide:
+            den_p = normalizeaza_text_compact(p.get("Piesa"))
+            if not den_p:
+                continue
+            tip_p = str(p.get("Tip") or "").strip().lower()
+            furn_p = normalizeaza_text_compact(p.get("Furnizor"))
+            try:
+                cant_p = float(str(p.get("Cantitate") or 1.0).replace(",", "."))
+            except (TypeError, ValueError):
+                cant_p = 1.0
+
+            if tip_p in ("inlocuita", "utilizata"):
+                stoc_nou, trigger_cmd = PieseRepository.ajusteaza_stoc_si_trigger_comanda(
+                    denumire_piesa=den_p,
+                    delta_stoc=-abs(cant_p),
+                    furnizor=furn_p,
+                    masina_montaj=sel_masina if sel_masina != OPT_MASINA_IMPLICIT else "General",
+                    marcheaza_de_comandat_la_minus=True,
+                )
+                if trigger_cmd or stoc_nou < 0:
+                    triggere_comanda.append(f"{den_p} (stoc: {stoc_nou:g})")
+            elif tip_p in ("necesara", "de comandat"):
+                PieseRepository.ajusteaza_stoc_si_trigger_comanda(
+                    denumire_piesa=den_p,
+                    delta_stoc=0.0,
+                    furnizor=furn_p,
+                    masina_montaj=sel_masina if sel_masina != OPT_MASINA_IMPLICIT else "General",
+                    marcheaza_de_comandat_la_minus=False,
+                )
+
+        if triggere_comanda:
+            st.session_state["stoc_trigger_comenzi_flash"] = triggere_comanda
+
         if salveaza_in_index_sol and (str(solutie or "").strip() or str(defect or "").strip()):
             try:
                 cod_curat = "" if cod_eroare == OPT_EROARE_IMPLICIT else str(cod_eroare).strip()
@@ -790,7 +1080,15 @@ def render_activitati() -> None:
             "cod_eroare": cod_eroare,
             "durata": durata_min,
             "stare_finala": stare_fin,
-            "piese_json": [{"piesa": p.get("Piesa"), "cantitate": p.get("Cantitate"), "tip": p.get("Tip")} for p in piese_valide],
+            "piese_json": [
+                {
+                    "piesa": p.get("Piesa"),
+                    "cantitate": p.get("Cantitate"),
+                    "tip": p.get("Tip"),
+                    "furnizor": p.get("Furnizor"),
+                }
+                for p in piese_valide
+            ],
             "titlu": titlu_lucrare,
             "simptom": simptom,
             "defect": defect,

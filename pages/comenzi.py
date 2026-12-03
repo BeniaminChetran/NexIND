@@ -335,6 +335,50 @@ def _incarca_date_comenzi_unificate() -> list[dict[str, Any]]:
                 "Raport": raport_txt,
             })
 
+    # 4. Trigger automat stoc pe minus sau sub stocul minim setat pe piesă
+    for p_row in (PieseRepository.get_all() or []):
+        if not isinstance(p_row, dict):
+            continue
+        stoc_val = float(p_row.get("stoc_curent") or 0.0)
+        stoc_min_val = float(p_row.get("stoc_minim") or 0.0)
+        sub_prag = (stoc_val < 0) or (stoc_min_val > 0 and stoc_val <= stoc_min_val)
+        if not sub_prag:
+            continue
+        den_p = normalizeaza_text_compact(p_row.get("denumire"))
+        if not den_p:
+            continue
+        cheie = den_p.lower()
+        rec_id = _to_int_or_none(p_row.get("id"))
+        cant_cmd = round(
+            max(1.0, (abs(stoc_val) if stoc_val < 0 else 0.0) + max(0.0, stoc_min_val - max(0.0, stoc_val))),
+            2,
+        )
+        motiv_stoc = (
+            f"Stoc Pe Minus ({stoc_val:g})"
+            if stoc_val < 0
+            else f"Sub Stoc Minim ({stoc_val:g}/{stoc_min_val:g})"
+        )
+        randuri.append({
+            "_uid": f"piese_trigger:{rec_id}:{cheie}:{len(randuri)}",
+            "_necesar_id": None,
+            "_piesa_id": rec_id,
+            "_sursa_tbl": "reparatii",
+            "_sursa_rec_id": None,
+            "Furnizor": _extrage_furnizor_piesa(p_row),
+            "Piesă": den_p,
+            "Cantitate": cant_cmd,
+            "Preț Estimat": _normalizeaza_pret(p_row.get("pret_achizitie"), 0.0),
+            "Valută": _normalizeaza_valuta(p_row.get("valuta_achizitie"), "RON"),
+            "Locație": normalizeaza_text_compact(p_row.get("locatie_stoc")) or "-",
+            "Status Comandă": _normalizeaza_stare_comanda_sigur(
+                p_row.get("stare_comandata"), fallback="De comandat"
+            ),
+            "Sursă": motiv_stoc,
+            "Firmă": "-",
+            "Mașină": normalizeaza_text_compact(p_row.get("masina_montaj")) or "General",
+            "Raport": f"STOC #{rec_id}" if rec_id is not None else "STOC #-",
+        })
+
     for idx, r in enumerate(randuri, start=1):
         r["_row_id"] = idx
     return randuri

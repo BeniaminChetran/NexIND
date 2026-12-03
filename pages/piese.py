@@ -14,6 +14,7 @@ from repositories.piese_repository import (
     PieseRepository,
     _normalizeaza_pret,
     _normalizeaza_stare_comanda,
+    _normalizeaza_stoc,
     _normalizeaza_valuta,
     normalizeaza_cheie_piesa,
     normalizeaza_text_compact,
@@ -28,12 +29,15 @@ COLOANE_MAPATE = {
     "masina_montaj": "Mașină Montaj",
     "subansamblu": "Subansamblu",
     "parametri": "Proprietăți",
+    "stoc_curent": "Stoc Curent",
+    "stoc_minim": "Stoc Minim",
     "pret_achizitie": "Preț Achiziție",
     "valuta_achizitie": "Valută",
     "termen_livrare": "Termen Livrare (zile)",
     "stare_comandata": "Stare Comandată",
     "furnizor": "Furnizor",
     "locatie_stoc": "Locație Stoc",
+    "cod_bare": "Cod de Bare",
     "link_furnizor": "Link Furnizor",
 }
 
@@ -132,10 +136,13 @@ def _sincronizeaza_din_toate_sectiunile() -> dict[str, int]:
             "masina_montaj": mas_clean,
             "subansamblu": normalizeaza_text_compact(subansamblu),
             "parametri": normalizeaza_text_compact(parametri),
+            "stoc_curent": 0.0,
+            "stoc_minim": 0.0,
             "pret_achizitie": _normalizeaza_pret(pret, 0.0),
             "valuta_achizitie": _normalizeaza_valuta(valuta, "RON"),
             "furnizor": normalizeaza_text_compact(furnizor),
             "locatie_stoc": normalizeaza_text_compact(locatie),
+            "cod_bare": "",
             "termen_livrare": "1",
             "stare_comandata": _normalizeaza_stare_comanda(stare_raw or "De căutat"),
         })
@@ -293,6 +300,8 @@ def _construieste_df_catalog(piese_filtrate: list[dict]) -> tuple[pd.DataFrame, 
                     item[col_ui] = int(val)
                 except (TypeError, ValueError):
                     item[col_ui] = val
+            elif col_db in ("stoc_curent", "stoc_minim"):
+                item[col_ui] = _normalizeaza_stoc(val, 0.0)
             elif col_db == "pret_achizitie":
                 item[col_ui] = _normalizeaza_pret(val, 0.0)
             elif col_db == "valuta_achizitie":
@@ -325,6 +334,10 @@ def _configurare_coloane_editor(col_ui_list: list[str], ui_to_db: dict[str, str]
             cfg[col_ui] = st.column_config.TextColumn("Denumire *", width="large", required=True)
         elif col_db == "parametri":
             cfg[col_ui] = st.column_config.TextColumn("Proprietăți / Parametri", width="large")
+        elif col_db == "stoc_curent":
+            cfg[col_ui] = st.column_config.NumberColumn("Stoc Curent", format="%.2f", width="small")
+        elif col_db == "stoc_minim":
+            cfg[col_ui] = st.column_config.NumberColumn("Stoc Minim", format="%.2f", width="small")
         elif col_db == "pret_achizitie":
             cfg[col_ui] = st.column_config.NumberColumn("Preț Achiziție", min_value=0.0, format="%.2f", width="small")
         elif col_db == "valuta_achizitie":
@@ -479,7 +492,13 @@ def render_catalog_general_piese(acces_permis: bool):
                     )
                     continue
 
-                if col_db == "pret_achizitie":
+                if col_db in ("stoc_curent", "stoc_minim"):
+                    val_noua = _normalizeaza_stoc(row_curent.get(col_ui), 0.0)
+                    val_veche = _normalizeaza_stoc(orig_row.get(col_ui), 0.0)
+                    payload_upd[col_db] = val_noua
+                    if abs(val_noua - val_veche) > 1e-6:
+                        schimbat = True
+                elif col_db == "pret_achizitie":
                     val_noua = _normalizeaza_pret(row_curent.get(col_ui), 0.0)
                     val_veche = _normalizeaza_pret(orig_row.get(col_ui), 0.0)
                     payload_upd[col_db] = val_noua
@@ -523,7 +542,9 @@ def render_catalog_general_piese(acces_permis: bool):
                 col_db = ui_to_db[col_ui]
                 if col_db == "id":
                     continue
-                if col_db == "pret_achizitie":
+                if col_db in ("stoc_curent", "stoc_minim"):
+                    payload_nou[col_db] = _normalizeaza_stoc(new_row.get(col_ui), 0.0)
+                elif col_db == "pret_achizitie":
                     payload_nou[col_db] = _normalizeaza_pret(new_row.get(col_ui), 0.0) if acces_permis else 0.0
                 elif col_db == "valuta_achizitie":
                     payload_nou[col_db] = _normalizeaza_valuta(new_row.get(col_ui), "RON") if acces_permis else "RON"
@@ -583,6 +604,16 @@ def render_adaugare_piesa_noua(masini_all: list[dict], acces_permis: bool):
         with c6:
             prop = st.text_input("Proprietăți / parametri")
 
+        s_col1, s_col2, s_col3, s_col4 = st.columns([1.1, 1.1, 1.4, 1.4])
+        with s_col1:
+            stoc_init = st.number_input("Stoc inițial", value=0.0, step=1.0, format="%.2f")
+        with s_col2:
+            stoc_min = st.number_input("Stoc minim (prag alertă)", min_value=0.0, value=0.0, step=1.0, format="%.2f")
+        with s_col3:
+            locatie_txt = st.text_input("Locație stoc / raft / depozit")
+        with s_col4:
+            cod_bare_txt = st.text_input("Cod de bare")
+
         c7, c8, c9, c10 = st.columns([1.1, 0.9, 1.1, 1.5])
         with c7:
             pret = st.number_input("Preț achiziție", min_value=0.0, value=0.0, step=1.0, format="%.2f", disabled=not acces_permis)
@@ -597,12 +628,10 @@ def render_adaugare_piesa_noua(masini_all: list[dict], acces_permis: bool):
         with f_col1:
             furnizor_txt = st.text_input("Furnizor", disabled=not acces_permis)
         with f_col2:
-            locatie_txt = st.text_input("Locație stoc / raft / depozit")
-
-        link_furn = st.text_input(
-            "Link furnizor (URL produs)",
-            disabled=not acces_permis,
-        )
+            link_furn = st.text_input(
+                "Link furnizor (URL produs)",
+                disabled=not acces_permis,
+            )
         salveaza = st.form_submit_button("💾 Salvează în Catalog", type="primary")
 
     if salveaza:
@@ -618,10 +647,13 @@ def render_adaugare_piesa_noua(masini_all: list[dict], acces_permis: bool):
                 "masina_montaj": mas,
                 "subansamblu": normalizeaza_text_compact(sub),
                 "parametri": normalizeaza_text_compact(prop),
+                "stoc_curent": _normalizeaza_stoc(stoc_init, 0.0),
+                "stoc_minim": _normalizeaza_stoc(stoc_min, 0.0),
                 "pret_achizitie": _normalizeaza_pret(pret, 0.0) if acces_permis else 0.0,
                 "valuta_achizitie": _normalizeaza_valuta(valuta, "RON") if acces_permis else "RON",
                 "furnizor": normalizeaza_text_compact(furnizor_txt) if acces_permis else "",
                 "locatie_stoc": normalizeaza_text_compact(locatie_txt),
+                "cod_bare": normalizeaza_text_compact(cod_bare_txt),
                 "link_furnizor": normalizeaza_text_compact(link_furn) if acces_permis else "",
                 "termen_livrare": normalizeaza_text_compact(termen) or "1",
                 "stare_comandata": stare_cmd,
