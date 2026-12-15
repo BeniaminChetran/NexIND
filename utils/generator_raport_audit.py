@@ -10,7 +10,6 @@ from typing import Any
 
 def _curata_pdf_text(val: Any) -> str:
     txt = str(val or "")
-    # Înlocuim diacriticele românești pentru compatibilitate sigură cu fonturile standard PDF
     map_diacritice = str.maketrans({
         "ă": "a",
         "â": "a",
@@ -28,8 +27,8 @@ def _curata_pdf_text(val: Any) -> str:
 
 def genereaza_pdf_raport_audit(date_audit: dict[str, Any]) -> bytes:
     """
-    Generează PDF-ul raportului de audit tehnic (folosind fpdf2 dacă este instalat,
-    sau reportlab ca alternativă).
+    Genereaza PDF-ul raportului de audit tehnic (folosind fpdf2 daca este instalat,
+    sau reportlab ca alternativa).
     """
     info = date_audit.get("info") or {}
     domenii = date_audit.get("rezumat_domenii") or []
@@ -44,31 +43,38 @@ def genereaza_pdf_raport_audit(date_audit: dict[str, Any]) -> bytes:
         from fpdf import FPDF  # type: ignore
 
         pdf = FPDF()
+        pdf.set_margins(left=14, top=14, right=14)
         pdf.set_auto_page_break(auto=True, margin=14)
         pdf.add_page()
+        latime_utila = max(40.0, float(getattr(pdf, "epw", pdf.w - pdf.l_margin - pdf.r_margin)))
+
+        def _multi(txt: Any, h: float = 5.0, bold: bool = False, italic: bool = False, size: int = 9) -> None:
+            style = ("B" if bold else "") + ("I" if italic else "")
+            pdf.set_x(pdf.l_margin)
+            pdf.set_font("Helvetica", style, size)
+            curat = _curata_pdf_text(txt)
+            if not curat:
+                curat = "-"
+            pdf.multi_cell(latime_utila, h, curat)
 
         def _titlu_sectiune(titlu: str) -> None:
             pdf.ln(3)
+            pdf.set_x(pdf.l_margin)
             pdf.set_font("Helvetica", "B", 11)
             pdf.set_fill_color(230, 236, 245)
-            pdf.cell(0, 7, _curata_pdf_text(titlu), ln=True, fill=True)
+            pdf.cell(latime_utila, 7, _curata_pdf_text(titlu), new_x="LMARGIN", new_y="NEXT", fill=True)
             pdf.ln(1)
 
         def _linie_camp(eticheta: str, valoare: Any) -> None:
-            pdf.set_font("Helvetica", "B", 9)
-            pdf.write(5, _curata_pdf_text(f"{eticheta}: "))
-            pdf.set_font("Helvetica", "", 9)
-            pdf.multi_cell(0, 5, _curata_pdf_text(valoare or "-"))
+            val_str = str(valoare if valoare is not None and str(valoare).strip() != "" else "-")
+            _multi(f"{eticheta}: {val_str}", h=5.0, bold=False, size=9)
 
-        pdf.set_font("Helvetica", "B", 14)
-        pdf.multi_cell(0, 7, _curata_pdf_text("RAPORT DE AUDIT TEHNIC SI DIAGNOSTICARE ECHIPAMENT"))
-        pdf.set_font("Helvetica", "I", 9)
-        pdf.multi_cell(
-            0,
-            5,
-            _curata_pdf_text(
-                "Evaluarea starii tehnice, constatarea neconformitatilor si planul de masuri corective / modernizare"
-            ),
+        _multi("RAPORT DE AUDIT TEHNIC SI DIAGNOSTICARE ECHIPAMENT", h=7.0, bold=True, size=14)
+        _multi(
+            "Evaluarea starii tehnice, constatarea neconformitatilor si planul de masuri corective / modernizare",
+            h=5.0,
+            italic=True,
+            size=9,
         )
 
         _titlu_sectiune("1. INFORMATII GENERALE RAPORT")
@@ -89,26 +95,22 @@ def genereaza_pdf_raport_audit(date_audit: dict[str, Any]) -> bytes:
             )
 
         _titlu_sectiune("3. CONSTATARI DETALIATE PE SUBSISTEME")
-        pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(0, 6, _curata_pdf_text("3.1. Mecanica, ghidaje si cutie de viteze"), ln=True)
+        _multi("3.1. Mecanica, ghidaje si cutie de viteze", h=6.0, bold=True, size=10)
         _linie_camp("Ulei si lubrifiere", mec.get("ulei_lubrifiere"))
         _linie_camp("Masuratori jocuri", mec.get("masuratori_jocuri"))
         _linie_camp("Comportament in functionare", mec.get("comportament_functionare"))
 
-        pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(0, 6, _curata_pdf_text("3.2. Tablou electric si termoviziune (IR)"), ln=True)
+        _multi("3.2. Tablou electric si termoviziune (IR)", h=6.0, bold=True, size=10)
         _linie_camp("Zone fierbinti", el.get("zone_fierbinti"))
         _linie_camp("Temperaturi inregistrate", el.get("temperaturi_ir"))
         _linie_camp("Conformitate si siguranta", el.get("conformitate_siguranta"))
 
-        pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(0, 6, _curata_pdf_text("3.3. Automatizare (PLC, Ladder si Variatoare)"), ln=True)
+        _multi("3.3. Automatizare (PLC, Ladder si Variatoare)", h=6.0, bold=True, size=10)
         _linie_camp("Diagnosticare PLC", auto.get("diagnostic_plc"))
         _linie_camp("Diagnosticare Variatoare", auto.get("diagnostic_variatoare"))
         _linie_camp("Recomandari diagnoza", auto.get("recomandari_diagnoza"))
 
-        pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(0, 6, _curata_pdf_text("3.4. Putere de rezerva (UPS) si infrastructura IT"), ln=True)
+        _multi("3.4. Putere de rezerva (UPS) si infrastructura IT", h=6.0, bold=True, size=10)
         _linie_camp("Continuitate alimentare / UPS", ups.get("continuitate_ups"))
         _linie_camp("Conectivitate si retea", ups.get("conectivitate_retea"))
 
@@ -133,14 +135,13 @@ def genereaza_pdf_raport_audit(date_audit: dict[str, Any]) -> bytes:
             f"{conc.get('beneficiar_nume') or '________________'} | Functia: {conc.get('beneficiar_functie') or '________________'} | Data/Semnatura: {conc.get('beneficiar_data_semnatura') or '________________'}",
         )
 
-        out = pdf.output(dest="S")
+        out = pdf.output()
         if isinstance(out, (bytes, bytearray)):
             return bytes(out)
         return str(out).encode("latin-1", errors="replace")
     except ImportError:
         pass
 
-    # Fallback ReportLab dacă fpdf2 nu este instalat
     from reportlab.lib.pagesizes import A4
     from reportlab.pdfgen import canvas
 
