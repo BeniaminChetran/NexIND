@@ -6,6 +6,10 @@ from datetime import date, timedelta
 import streamlit as st
 
 import config
+from repositories.audit_masina_repository import (
+    AuditMasinaRepository,
+    extrage_lista_linii_hash,
+)
 from repositories.firme_repository import FirmeRepository
 from repositories.masini_repository import (
     ALL_SISTEME_DEFAULT,
@@ -228,7 +232,6 @@ def _afiseaza_feedback():
 
 
 def _randare_formular_adaugare(firma_id: int):
-    # Expander închis implicit la afișarea inițială a paginii
     with st.expander("➕ Adaugă Mașină Nouă", expanded=False):
         st.session_state.setdefault("nou_den", "")
         st.session_state.setdefault("nou_tip_masina", "")
@@ -322,7 +325,6 @@ def _randare_bloc_piese_si_parametri_nod(
     piese_nod = nod.get("piese") or []
     param_nod = nod.get("parametri") or []
 
-    # 1. PIESE ASOCIATE ACESTUI SUBANSAMBLU / SUBSUBANSAMBLU (expander închis implicit)
     with st.expander(f"🔩 Piese & Consumabile ({len(piese_nod)})", expanded=False):
         if piese_nod:
             for ps in piese_nod:
@@ -403,7 +405,6 @@ def _randare_bloc_piese_si_parametri_nod(
                 except ValueError as ve:
                     st.error(f"⚠️ {ve}")
 
-    # 2. PARAMETRI MULTIPLI PE ACEST SUBANSAMBLU / SUBSUBANSAMBLU (expander închis implicit)
     nr_declansati = sum(1 for pr in param_nod if (pr.get("evaluare") or {}).get("declansat"))
     badge_param = f" • 🚨 {nr_declansati} declanșat(i)" if nr_declansati else ""
     with st.expander(f"📏 Parametri & Praguri Mentenanță ({len(param_nod)}{badge_param})", expanded=False):
@@ -435,7 +436,6 @@ def _randare_bloc_piese_si_parametri_nod(
                         f"Status: {ev.get('motiv') or '-'}"
                     )
 
-                    # Expander închis implicit pentru citire nouă / resetare / ștergere
                     with st.expander("✏️ Actualizează valoare măsurată / Resetează ciclu", expanded=False):
                         u1, u2, u3, u4 = st.columns([1.2, 1.2, 1.2, 1.0], vertical_alignment="bottom")
                         with u1:
@@ -561,7 +561,6 @@ def _randare_structura_ierarhica_masina(m: dict, firma_id: int):
         "iar la fiecare nivel poți asocia **piese** și **mai mulți parametri** de monitorizare."
     )
 
-    # Formular adăugare subansamblu principal într-un expander închis implicit
     with st.expander("➕ Adaugă Subansamblu Principal", expanded=False):
         with st.form(f"form_add_sub_principal_{firma_id}_{mid}", clear_on_submit=True):
             s1, s2, s3 = st.columns([2.0, 1.2, 2.0])
@@ -607,12 +606,10 @@ def _randare_structura_ierarhica_masina(m: dict, firma_id: int):
             f"({nr_subsub} subsubansambluri • {nr_piese_s} piese • {nr_param_s} param.{alerta_tag})"
         )
 
-        # Fiecare subansamblu este într-un expander închis implicit când nu lucrezi în el
         with st.expander(titlu_sub, expanded=False):
             if sub.get("descriere"):
                 st.caption(sub["descriere"])
 
-            # Piese și parametri la nivel de Subansamblu
             _randare_bloc_piese_si_parametri_nod(
                 nod=sub,
                 firma_id=firma_id,
@@ -622,7 +619,6 @@ def _randare_structura_ierarhica_masina(m: dict, firma_id: int):
                 detalii_cat=detalii_cat,
             )
 
-            # Adăugare Subsubansamblu (expander închis implicit)
             with st.expander("➕ Adaugă Subsubansamblu în acest subansamblu", expanded=False):
                 with st.form(f"form_add_subsub_{sub_id}", clear_on_submit=True):
                     ss1, ss2, ss3 = st.columns([2.0, 1.2, 2.0])
@@ -648,7 +644,6 @@ def _randare_structura_ierarhica_masina(m: dict, firma_id: int):
                         except ValueError as ve:
                             st.error(f"⚠️ {ve}")
 
-            # Lista Subsubansamblurilor (fiecare în expander închis implicit)
             for ss in (sub.get("subsubansambluri") or []):
                 ss_id = int(ss["id"])
                 ss_cod = f" [{ss['cod_intern']}]" if ss.get("cod_intern") else ""
@@ -753,6 +748,7 @@ def _randare_parametri_echipament(m: dict, firma_id: int):
                 st.rerun(scope="fragment")
             except Exception as exc:
                 st.error(f"❌ Eroare la salvarea parametrilor: {exc}")
+
 
 @st.fragment
 def _randare_documente_echipament(m: dict, firma_id: int):
@@ -885,13 +881,58 @@ def _randare_documente_echipament(m: dict, firma_id: int):
                         st.caption("Imagine indisponibilă.")
 
 
+@st.fragment
+def _randare_istoric_audit_masina(m: dict):
+    mid = int(m["id"])
+    den_masina = str(m.get("denumire") or "")
+    audituri_m = AuditMasinaRepository.get_audituri_pentru_masina(masina_id=mid, masina_nume=den_masina)
+
+    if not audituri_m:
+        st.info("Nu există audituri înregistrate pentru această mașină.")
+        return
+
+    for au in audituri_m:
+        dd = au.get("date_dict") or {}
+        inf_a = dd.get("info") or {}
+        mec_a = dd.get("mecanica") or {}
+        el_a = dd.get("electric") or {}
+        stare_tag = "🟡 INCOMPLET" if au.get("este_incomplet") else "✅ COMPLET"
+        nr_rap = au.get("nr_raport") or "-"
+
+        with st.container(border=True):
+            st.markdown(
+                f"**Audit #{au['id']}** • Raport: `{nr_rap}` • Data: `{au.get('data_audit') or '-'}` "
+                f"• Status: **{au.get('status_general') or '-'}** — {stare_tag}"
+            )
+
+            rec_op = extrage_lista_linii_hash(inf_a.get("reclamatii_operatori"))
+            if rec_op:
+                st.markdown("**🗣️ Probleme reclamate de operatori:**")
+                for r in rec_op:
+                    st.markdown(f"- {r}")
+
+            sub_mec = extrage_lista_linii_hash(mec_a.get("subansambluri_stare") or mec_a.get("ulei_lubrifiere"))
+            if sub_mec:
+                st.markdown("**⚙️ Subansambluri / repere mecanice notate:**")
+                for s in sub_mec:
+                    st.markdown(f"- {s}")
+
+            sub_el = extrage_lista_linii_hash(el_a.get("tablouri_componente") or el_a.get("zone_fierbinti"))
+            if sub_el:
+                st.markdown("**⚡ Tablouri / repere electrice & IR notate:**")
+                for e in sub_el:
+                    st.markdown(f"- {e}")
+
+            if not rec_op and not sub_mec and not sub_el:
+                st.caption("Fără notițe punctuale înregistrate în acest audit.")
+
+
 def _randare_detalii_utilaj(m: dict, firma_id: int):
     mid = int(m["id"])
     key_prefix = f"m_{firma_id}_{mid}"
     este_fara = bool(m.get("fara_intretinere", False))
     denumire_curenta = str(m.get("denumire") or "")
 
-    # 1. Date generale utilaj în expander închis implicit când nu lucrezi în el
     with st.expander("✏️ Date Generale & Mentenanță Periodic Utilaj", expanded=False):
         fara_int_edit = st.checkbox(
             "🚫 Fără întreținere",
@@ -966,22 +1007,21 @@ def _randare_detalii_utilaj(m: dict, firma_id: int):
                 args=(mid, firma_id, denumire_curenta),
             )
 
-    # 2. Subansambluri -> Subsubansambluri -> Piese & Parametri (expander închis implicit)
     with st.expander("🧩 Subansambluri, Subsubansambluri, Piese & Parametri", expanded=False):
         _randare_structura_ierarhica_masina(m, firma_id)
 
-    # 3. CMMS & Sisteme (expander închis implicit)
+    with st.expander("🧾 Audituri, Reclamații Operatori & Subansambluri Note", expanded=False):
+        _randare_istoric_audit_masina(m)
+
     with st.expander("⚙️ CMMS, Parole & Seturi Parametri", expanded=False):
         render_sectiune_cmms_masina(
             firma_id=firma_id,
             masina_obj=m,
         )
 
-    # 4. Parametri Echipament (expander închis implicit)
     with st.expander("📐 Parametri Tehnici Echipament", expanded=False):
         _randare_parametri_echipament(m, firma_id)
 
-    # 5. Documente, Scheme & Poze (expander închis implicit)
     with st.expander("📁 Documente, Scheme Electrice & Poze", expanded=False):
         _randare_documente_echipament(m, firma_id)
 
@@ -1002,7 +1042,6 @@ def _randare_lista_utilaje(firma_id: int, sel_firma: str):
         eticheta_int = "🚫 Fără întreținere" if este_fara else f"📅 Următoarea: {m.get('data_intretinere') or '-'}"
         este_deschis = masina_activa_id == mid
 
-        # Expander-ul fiecărui utilaj este închis implicit la afișarea inițială (masina_activa_id is None)
         with st.expander(f"⚙️ {m.get('denumire')} ({eticheta_int})", expanded=este_deschis):
             if st.button(
                 "🔼 Închide detaliile" if este_deschis else "✏️ Deschide structură, parametri & detalii",

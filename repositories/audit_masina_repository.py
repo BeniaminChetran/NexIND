@@ -4,44 +4,17 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date
 import json
 from typing import Any
-import streamlit as st
-
 from config import db_cursor
 
 DOMENII_AUDIT_IMPLICITE = [
-    {
-        "domeniu": "1. Mecanică generală și ghidaje",
-        "stare": "Bună",
-        "risc": "Scăzut",
-        "observatie": "",
-    },
-    {
-        "domeniu": "2. Cutie de viteze și arbore principal",
-        "stare": "Bună",
-        "risc": "Scăzut",
-        "observatie": "",
-    },
-    {
-        "domeniu": "3. Tablou electric și termoviziune",
-        "stare": "Bună",
-        "risc": "Scăzut",
-        "observatie": "",
-    },
-    {
-        "domeniu": "4. Automatizare (PLC și variatoare)",
-        "stare": "Bună",
-        "risc": "Scăzut",
-        "observatie": "",
-    },
-    {
-        "domeniu": "5. Putere de rezervă și infrastructură IT",
-        "stare": "Bună",
-        "risc": "Scăzut",
-        "observatie": "",
-    },
+    {"domeniu": "1. Mecanică generală și ghidaje", "stare": "Bună", "risc": "Scăzut", "observatie": ""},
+    {"domeniu": "2. Cutie de viteze și arbore principal", "stare": "Bună", "risc": "Scăzut", "observatie": ""},
+    {"domeniu": "3. Tablou electric și termoviziune", "stare": "Bună", "risc": "Scăzut", "observatie": ""},
+    {"domeniu": "4. Automatizare (PLC și variatoare)", "stare": "Bună", "risc": "Scăzut", "observatie": ""},
+    {"domeniu": "5. Putere de rezervă și infrastructură IT", "stare": "Bună", "risc": "Scăzut", "observatie": ""},
 ]
 
 OPT_STARE_GENERALA = ("Operațional", "Cu restricții", "Oprit")
@@ -63,6 +36,32 @@ TEXT_OPTIUNEA_B_IMPLICIT = (
     "• Monitorizare continuă parametri critici (temperaturi, vibrații, consumuri, alarme).\n"
     "• Extindere ulterioară a soluției către celelalte utilaje din secție."
 )
+
+
+def curata_linii_hash(text: Any) -> str:
+    """
+    Elimină rândurile goale lăsate intenționat în timpul scrierii și normalizează
+    fiecare element astfel încât să înceapă curat cu '# '.
+    """
+    if not text:
+        return ""
+    rezultat: list[str] = []
+    for linie_bruta in str(text).splitlines():
+        linie = linie_bruta.strip()
+        if not linie:
+            continue
+        continut = linie.lstrip("#").strip()
+        if not continut:
+            continue
+        rezultat.append(f"# {continut}")
+    return "\n".join(rezultat)
+
+
+def extrage_lista_linii_hash(text: Any) -> list[str]:
+    curat = curata_linii_hash(text)
+    if not curat:
+        return []
+    return [ln.lstrip("#").strip() for ln in curat.splitlines() if ln.strip()]
 
 
 def payload_audit_implicit(
@@ -88,39 +87,41 @@ def payload_audit_implicit(
             "referinta_fisa": referinta_fisa or "FA-MEC-01",
             "echipa_audit": echipa_audit,
             "status_general": status_general if status_general in OPT_STARE_GENERALA else "Operațional",
+            "reclamatii_operatori": "",
         },
-        "rezumat_domenii": [dict(d) for d in DOMENII_AUDIT_IMPLICITE],
         "mecanica": {
-            "ulei_lubrifiere": "",
+            "subansambluri_stare": "",
             "masuratori_jocuri": "",
             "comportament_functionare": "",
-            "notite_extra": "",
         },
         "electric": {
-            "zone_fierbinti": "",
+            "tablouri_componente": "",
             "temperaturi_ir": "",
             "conformitate_siguranta": "",
-            "notite_extra": "",
         },
         "automatizare": {
             "diagnostic_plc": "",
             "diagnostic_variatoare": "",
             "recomandari_diagnoza": "",
-            "notite_extra": "",
         },
         "ups_it": {
             "continuitate_ups": "",
             "conectivitate_retea": "",
-            "notite_extra": "",
         },
         "masuri_corective": [
-            {"nr": i, "masura": "", "prioritate": "Urgent (0-7 zile)" if i <= 2 else ("Mediu (30 zile)" if i <= 4 else "Planificat / Pilot"), "termen": "", "responsabil": "Client / Furnizor"}
+            {
+                "nr": i,
+                "masura": "",
+                "prioritate": "Urgent (0-7 zile)" if i <= 2 else ("Mediu (30 zile)" if i <= 4 else "Planificat / Pilot"),
+                "termen": "",
+                "responsabil": "Client / Furnizor",
+            }
             for i in range(1, 6)
         ],
+        "rezumat_domenii": [dict(d) for d in DOMENII_AUDIT_IMPLICITE],
         "concluzii": {
             "optiunea_a": TEXT_OPTIUNEA_A_IMPLICIT,
             "optiunea_b": TEXT_OPTIUNEA_B_IMPLICIT,
-            "observatii_finale": "",
             "auditor_nume": "",
             "auditor_functie": "",
             "auditor_data_semnatura": "",
@@ -129,6 +130,19 @@ def payload_audit_implicit(
             "beneficiar_data_semnatura": "",
         },
     }
+
+
+def _parse_date_json(raw_j: Any) -> dict[str, Any]:
+    if isinstance(raw_j, dict):
+        return raw_j
+    if isinstance(raw_j, str) and raw_j.strip():
+        try:
+            parsed = json.loads(raw_j)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+    return payload_audit_implicit()
 
 
 class AuditMasinaRepository:
@@ -151,29 +165,22 @@ class AuditMasinaRepository:
                     creat_la TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
-            c.execute("""
-                ALTER TABLE masini_audituri
-                ADD COLUMN IF NOT EXISTS este_incomplet BOOLEAN DEFAULT TRUE
-            """)
+            c.execute("ALTER TABLE masini_audituri ADD COLUMN IF NOT EXISTS este_incomplet BOOLEAN DEFAULT TRUE")
 
     @staticmethod
     def _asigura_coloana_incomplet_pe_tabele() -> None:
         with db_cursor() as c:
-            try:
-                c.execute("ALTER TABLE firme ADD COLUMN IF NOT EXISTS incomplet BOOLEAN DEFAULT FALSE")
-            except Exception:
-                pass
-            try:
-                c.execute("ALTER TABLE masini ADD COLUMN IF NOT EXISTS incomplet BOOLEAN DEFAULT FALSE")
-            except Exception:
-                pass
+            for sql in (
+                "ALTER TABLE firme ADD COLUMN IF NOT EXISTS incomplet BOOLEAN DEFAULT FALSE",
+                "ALTER TABLE masini ADD COLUMN IF NOT EXISTS incomplet BOOLEAN DEFAULT FALSE",
+            ):
+                try:
+                    c.execute(sql)
+                except Exception:
+                    pass
 
     @staticmethod
     def gaseste_sau_creeaza_firma_incompleta(nume_firma: str) -> tuple[int | None, bool]:
-        """
-        Returnează (firma_id, creata_noua_incompleta).
-        Dacă firma nu există, o inserează minimal fără a bloca fluxul.
-        """
         nume = str(nume_firma or "").strip()
         if not nume:
             return None, False
@@ -186,38 +193,17 @@ class AuditMasinaRepository:
             )
             row = c.fetchone()
             if row:
-                fid = int(row["id"] if isinstance(row, dict) else row[0])
-                return fid, False
+                return int(row["id"] if isinstance(row, dict) else row[0]), False
 
             try:
                 c.execute(
-                    """
-                    INSERT INTO firme (nume_firma, incomplet)
-                    VALUES (%s, TRUE)
-                    RETURNING id
-                    """,
+                    "INSERT INTO firme (nume_firma, incomplet) VALUES (%s, TRUE) RETURNING id",
                     (nume,),
                 )
             except Exception:
-                c.execute(
-                    """
-                    INSERT INTO firme (nume_firma)
-                    VALUES (%s)
-                    RETURNING id
-                    """,
-                    (nume,),
-                )
+                c.execute("INSERT INTO firme (nume_firma) VALUES (%s) RETURNING id", (nume,))
             r_new = c.fetchone()
-            fid_new = int(r_new["id"] if isinstance(r_new, dict) else r_new[0])
-
-        for fn_name in ("get_all",):
-            fn = getattr(st, "cache_data", None)
-            if hasattr(fn, "clear"):
-                try:
-                    fn.clear()
-                except Exception:
-                    pass
-        return fid_new, True
+            return int(r_new["id"] if isinstance(r_new, dict) else r_new[0]), True
 
     @staticmethod
     def gaseste_sau_creeaza_masina_incompleta(
@@ -227,10 +213,6 @@ class AuditMasinaRepository:
         model_serie: str = "",
         locatie_sectie: str = "",
     ) -> tuple[int | None, bool]:
-        """
-        Returnează (masina_id, creata_noua_incompleta).
-        Dacă mașina nu există pe firmă, o creează incompletă pentru revizuire ulterioară.
-        """
         den = str(denumire_masina or "").strip()
         if not den:
             return None, False
@@ -239,26 +221,17 @@ class AuditMasinaRepository:
         with db_cursor() as c:
             if firma_id is not None:
                 c.execute(
-                    """
-                    SELECT id FROM masini
-                    WHERE firma_id = %s AND LOWER(TRIM(denumire)) = LOWER(%s)
-                    LIMIT 1
-                    """,
+                    "SELECT id FROM masini WHERE firma_id = %s AND LOWER(TRIM(denumire)) = LOWER(%s) LIMIT 1",
                     (int(firma_id), den),
                 )
             else:
                 c.execute(
-                    """
-                    SELECT id FROM masini
-                    WHERE LOWER(TRIM(denumire)) = LOWER(%s)
-                    LIMIT 1
-                    """,
+                    "SELECT id FROM masini WHERE LOWER(TRIM(denumire)) = LOWER(%s) LIMIT 1",
                     (den,),
                 )
             row = c.fetchone()
             if row:
-                mid = int(row["id"] if isinstance(row, dict) else row[0])
-                return mid, False
+                return int(row["id"] if isinstance(row, dict) else row[0]), False
 
             serie_curat = str(model_serie or "").strip()
             loc_curat = str(locatie_sectie or "").strip()
@@ -284,8 +257,7 @@ class AuditMasinaRepository:
                     (firma_id, den, serie_curat, serie_curat),
                 )
             r_new = c.fetchone()
-            mid_new = int(r_new["id"] if isinstance(r_new, dict) else r_new[0])
-        return mid_new, True
+            return int(r_new["id"] if isinstance(r_new, dict) else r_new[0]), True
 
     @staticmethod
     def salveaza_sau_actualizeaza_audit(
@@ -342,7 +314,8 @@ class AuditMasinaRepository:
                     ),
                 )
                 row = c.fetchone()
-                return int(row["id"] if isinstance(row, dict) else row[0])
+                if row:
+                    return int(row["id"] if isinstance(row, dict) else row[0])
 
             c.execute(
                 """
@@ -369,7 +342,47 @@ class AuditMasinaRepository:
             return int(row["id"] if isinstance(row, dict) else row[0])
 
     @staticmethod
-    def get_lista_audituri(limit: int = 100) -> list[dict[str, Any]]:
+    def seteaza_stare_incomplet(audit_id: int, este_incomplet: bool) -> None:
+        AuditMasinaRepository.ensure_tables()
+        with db_cursor() as c:
+            c.execute(
+                """
+                UPDATE masini_audituri
+                SET este_incomplet = %s,
+                    actualizat_la = CURRENT_TIMESTAMP
+                WHERE id = %s
+                """,
+                (bool(este_incomplet), int(audit_id)),
+            )
+
+    @staticmethod
+    def get_ultimul_audit_incomplet() -> dict[str, Any] | None:
+        """
+        Returnează cel mai recent audit lăsat INCOMPLET (util când revii după 60+ minute
+        sau după reinițializarea sesiunii din browser).
+        """
+        AuditMasinaRepository.ensure_tables()
+        with db_cursor() as c:
+            c.execute(
+                """
+                SELECT id, firma_id, masina_id, firma_nume, masina_nume,
+                       nr_raport, data_audit, status_general, este_incomplet,
+                       actualizat_la, date_json
+                FROM masini_audituri
+                WHERE COALESCE(este_incomplet, TRUE) = TRUE
+                ORDER BY actualizat_la DESC, id DESC
+                LIMIT 1
+                """
+            )
+            row = c.fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["date_dict"] = _parse_date_json(d.get("date_json"))
+        return d
+
+    @staticmethod
+    def get_lista_audituri(limit: int = 30) -> list[dict[str, Any]]:
         AuditMasinaRepository.ensure_tables()
         with db_cursor() as c:
             c.execute(
@@ -386,16 +399,45 @@ class AuditMasinaRepository:
             rows = [dict(r) for r in (c.fetchall() or [])]
 
         for r in rows:
-            raw_j = r.get("date_json")
-            if isinstance(raw_j, str):
-                try:
-                    r["date_dict"] = json.loads(raw_j)
-                except Exception:
-                    r["date_dict"] = payload_audit_implicit()
-            elif isinstance(raw_j, dict):
-                r["date_dict"] = raw_j
+            r["date_dict"] = _parse_date_json(r.get("date_json"))
+        return rows
+
+    @staticmethod
+    def get_audituri_pentru_masina(masina_id: int, masina_nume: str = "") -> list[dict[str, Any]]:
+        """
+        Returnează auditurile unei mașini (pentru afișare în fișa mașinii la reparații și întreținere).
+        """
+        AuditMasinaRepository.ensure_tables()
+        with db_cursor() as c:
+            if masina_nume.strip():
+                c.execute(
+                    """
+                    SELECT id, firma_nume, masina_nume, nr_raport, data_audit,
+                           status_general, este_incomplet, date_json
+                    FROM masini_audituri
+                    WHERE masina_id = %s
+                       OR LOWER(TRIM(masina_nume)) = LOWER(%s)
+                    ORDER BY data_audit DESC, id DESC
+                    LIMIT 20
+                    """,
+                    (int(masina_id), masina_nume.strip()),
+                )
             else:
-                r["date_dict"] = payload_audit_implicit()
+                c.execute(
+                    """
+                    SELECT id, firma_nume, masina_nume, nr_raport, data_audit,
+                           status_general, este_incomplet, date_json
+                    FROM masini_audituri
+                    WHERE masina_id = %s
+                    ORDER BY data_audit DESC, id DESC
+                    LIMIT 20
+                    """,
+                    (int(masina_id),),
+                )
+            rows = [dict(r) for r in (c.fetchall() or [])]
+
+        for r in rows:
+            r["date_dict"] = _parse_date_json(r.get("date_json"))
         return rows
 
     @staticmethod
