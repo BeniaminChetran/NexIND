@@ -8,7 +8,6 @@ from datetime import date, datetime
 import hashlib
 import json
 from typing import Any
-import pandas as pd
 import streamlit as st
 
 from repositories.audit_masina_repository import (
@@ -37,7 +36,12 @@ K_DB_INIT = "_aud_db_init"
 
 
 def _hash_payload(data_audit: dict[str, Any], inc: bool) -> str:
-    raw = json.dumps({"d": data_audit, "inc": bool(inc)}, ensure_ascii=False, separators=(",", ":"), default=str)
+    raw = json.dumps(
+        {"d": data_audit, "inc": bool(inc)},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=str,
+    )
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
@@ -96,7 +100,7 @@ def _persista_acum(data_audit: dict[str, Any], force: bool = False) -> None:
     st.session_state[K_PDF_BYTES] = None
 
 
-# ---------------- CALLBACKS RAPIDE (ZERO RERUN FORȚAT) ----------------
+# ---------------- CALLBACKS ----------------
 
 def _cb_set_modal(modal_name: str | None) -> None:
     st.session_state[K_MODAL] = modal_name
@@ -112,8 +116,6 @@ def _cb_audit_nou() -> None:
     st.session_state[K_HASH] = ""
     st.session_state[K_MODAL] = None
     st.session_state[K_PDF_BYTES] = None
-    st.session_state["aud_q_firma"] = ""
-    st.session_state["aud_q_masina"] = ""
     st.session_state[K_MSG] = ("info", "🆕 Audit nou pregătit.")
 
 
@@ -122,15 +124,6 @@ def _cb_toggle_incomplet() -> None:
     st.session_state[K_INC] = not bool(st.session_state.get(K_INC, True))
     _persista_acum(data_audit, force=True)
     st.session_state[K_MSG] = ("success", "💾 Starea auditului a fost actualizată.")
-
-
-def _cb_salvare_rapida() -> None:
-    data_audit = _init_state()
-    data_audit["info"]["beneficiar"] = str(st.session_state.get("aud_q_firma") or "").strip()
-    data_audit["info"]["echipament"] = str(st.session_state.get("aud_q_masina") or "").strip()
-    st.session_state[K_DATA] = data_audit
-    _persista_acum(data_audit, force=True)
-    st.session_state[K_MSG] = ("success", "✅ Salvat (marcat INCOMPLET dacă firma/mașina nu existau).")
 
 
 def _cb_pregateste_pdf() -> None:
@@ -150,9 +143,6 @@ def _cb_incarca_audit(au_id: int, loaded_dict: dict[str, Any], inc_val: bool) ->
     st.session_state[K_HASH] = _hash_payload(loaded_dict, inc_val)
     st.session_state[K_MODAL] = None
     st.session_state[K_PDF_BYTES] = None
-    info = loaded_dict.get("info") or {}
-    st.session_state["aud_q_firma"] = str(info.get("beneficiar") or "")
-    st.session_state["aud_q_masina"] = str(info.get("echipament") or "")
     st.session_state[K_MSG] = ("success", f"📂 Auditul #{au_id} a fost încărcat.")
 
 
@@ -230,8 +220,6 @@ def _dlg_info(data_audit: dict[str, Any]) -> None:
             "status_general": status_general,
         }
         st.session_state[K_DATA] = data_audit
-        st.session_state["aud_q_firma"] = beneficiar.strip()
-        st.session_state["aud_q_masina"] = echipament.strip()
         _persista_acum(data_audit, force=True)
         st.session_state[K_MODAL] = None
         st.session_state[K_MSG] = ("success", "✅ Informațiile generale au fost salvate.")
@@ -460,14 +448,12 @@ def render_audit_masina() -> None:
     if este_inc:
         st.warning("⚠️ **Audit / Înregistrare marcată INCOMPLET** — fără câmpuri obligatorii blocante.")
 
-    st.session_state.setdefault("aud_q_firma", str(info.get("beneficiar") or ""))
-    st.session_state.setdefault("aud_q_masina", str(info.get("echipament") or ""))
-
-    with st.container(border=True):
-        q1, q2, q3 = st.columns([1.6, 1.6, 1.0], vertical_alignment="bottom")
-        q1.text_input("Firmă / Beneficiar", placeholder="Nume firmă...", key="aud_q_firma")
-        q2.text_input("Mașină / Echipament", placeholder="Denumire utilaj...", key="aud_q_masina")
-        q3.button("💾 Salvează Rapid", type="primary", use_container_width=True, key="b_aud_qsave", on_click=_cb_salvare_rapida)
+    st.markdown(
+        f"**Beneficiar:** {info.get('beneficiar') or '_necompletat_'} | "
+        f"**Echipament:** {info.get('echipament') or '_necompletat_'} | "
+        f"**Nr. Raport:** {info.get('nr_raport') or '-'} | "
+        f"**Status:** {info.get('status_general') or '-'}"
+    )
 
     st.markdown("### 🧩 Secțiuni (fereastră pop-up)")
 
@@ -484,19 +470,6 @@ def render_audit_masina() -> None:
     b8.button("5️⃣ Concluzii & Semnături", use_container_width=True, key="m_conc", on_click=_cb_set_modal, args=("concluzii",))
 
     st.markdown("---")
-    st.markdown(
-        f"**Beneficiar:** {info.get('beneficiar') or '_necompletat_'} | "
-        f"**Echipament:** {info.get('echipament') or '_necompletat_'} | "
-        f"**Nr. Raport:** {info.get('nr_raport') or '-'} | "
-        f"**Status:** {info.get('status_general') or '-'}"
-    )
-
-    dom_df = pd.DataFrame(data_audit.get("rezumat_domenii") or [])
-    if not dom_df.empty:
-        st.dataframe(dom_df, hide_index=True, use_container_width=True)
-
-    # PDF generat DOAR când apeși butonul de pregătire
-    st.markdown("---")
     c_gen, c_dl = st.columns([1.4, 2.0], vertical_alignment="center")
     c_gen.button("📄 Generează PDF", type="primary", use_container_width=True, key="b_gen_pdf", on_click=_cb_pregateste_pdf)
     if st.session_state.get(K_PDF_BYTES):
@@ -509,7 +482,6 @@ def render_audit_masina() -> None:
             key="b_dl_pdf",
         )
 
-    # Lista audituri încărcată DOAR când deschizi expander-ul
     st.markdown("---")
     with st.expander("📂 Audituri Salvate / Incomplete", expanded=False):
         lista_audit = AuditMasinaRepository.get_lista_audituri(limit=25)
