@@ -21,8 +21,159 @@ def _curata_pdf_text(val: Any) -> str:
         "Î": "I",
         "Ș": "S",
         "Ț": "T",
+        "–": "-",
+        "—": "-",
+        "•": "-",
+        "„": '"',
+        "”": '"',
+        "’": "'",
     })
     return txt.translate(map_diacritice)
+
+
+def _fmt_val(val: Any, fallback: str = "-") -> str:
+    s = str(val or "").strip()
+    return _curata_pdf_text(s) if s else fallback
+
+
+def _calculeaza_inaltime_rand(pdf: Any, texte: list[str], latimi: list[float], line_h: float = 4.6, pad_v: float = 2.4) -> float:
+    max_lines = 1
+    for txt, w in zip(texte, latimi):
+        w_util = max(8.0, float(w) - 3.0)
+        linii_paragrafe = (txt or "-").splitlines() or ["-"]
+        total_l = 0
+        for p in linii_paragrafe:
+            if not p.strip():
+                total_l += 1
+                continue
+            cuvinte = p.split(" ")
+            linie_curenta = ""
+            for cuv in cuvinte:
+                test = f"{linie_curenta} {cuv}".strip()
+                if pdf.get_string_width(test) <= w_util:
+                    linie_curenta = test
+                else:
+                    if linie_curenta:
+                        total_l += 1
+                    linie_curenta = cuv
+            if linie_curenta:
+                total_l += 1
+        if total_l > max_lines:
+            max_lines = total_l
+    return max(7.0, max_lines * line_h + pad_v)
+
+
+def _deseneaza_rand_tabel(
+    pdf: Any,
+    texte: list[str],
+    latimi: list[float],
+    *,
+    bold: list[bool] | None = None,
+    fill_rgb: tuple[int, int, int] | None = None,
+    text_rgb: tuple[int, int, int] = (20, 25, 35),
+    font_size: float = 8.5,
+    line_h: float = 4.4,
+    pad_v: float = 2.4,
+    aligns: list[str] | None = None,
+) -> None:
+    pdf.set_font("Helvetica", "", font_size)
+    h_rand = _calculeaza_inaltime_rand(pdf, texte, latimi, line_h=line_h, pad_v=pad_v)
+
+    if pdf.get_y() + h_rand > pdf.h - pdf.b_margin:
+        pdf.add_page()
+
+    x_start = pdf.l_margin
+    y_start = pdf.get_y()
+    pdf.set_draw_color(160, 172, 190)
+    pdf.set_text_color(*text_rgb)
+
+    x_cur = x_start
+    for idx, (txt, w) in enumerate(zip(texte, latimi)):
+        is_b = bold[idx] if bold and idx < len(bold) else False
+        al = aligns[idx] if aligns and idx < len(aligns) else "L"
+        pdf.set_font("Helvetica", "B" if is_b else "", font_size)
+
+        if fill_rgb is not None:
+            pdf.set_fill_color(*fill_rgb)
+            pdf.rect(x_cur, y_start, w, h_rand, style="DF")
+        else:
+            pdf.rect(x_cur, y_start, w, h_rand, style="D")
+
+        pdf.set_xy(x_cur + 1.5, y_start + (pad_v / 2.0))
+        pdf.multi_cell(
+            w=max(6.0, w - 3.0),
+            h=line_h,
+            text=txt if txt.strip() else "-",
+            border=0,
+            align=al,
+        )
+        x_cur += w
+
+    pdf.set_xy(x_start, y_start + h_rand)
+    pdf.set_text_color(20, 25, 35)
+
+
+def _deseneaza_bara_capitol(pdf: Any, titlu: str, w_total: float) -> None:
+    if pdf.get_y() + 14.0 > pdf.h - pdf.b_margin:
+        pdf.add_page()
+    pdf.ln(3.0)
+    pdf.set_x(pdf.l_margin)
+    pdf.set_fill_color(24, 54, 96)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 10)
+    pdf.cell(
+        w=w_total,
+        h=7.2,
+        text="  " + _curata_pdf_text(titlu),
+        border=0,
+        fill=True,
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.set_text_color(20, 25, 35)
+    pdf.ln(1.2)
+
+
+def _deseneaza_subcapitol_box(pdf: Any, titlu_sub: str, elemente: list[tuple[str, str]], w_total: float) -> None:
+    if pdf.get_y() + 18.0 > pdf.h - pdf.b_margin:
+        pdf.add_page()
+
+    pdf.ln(1.8)
+    pdf.set_x(pdf.l_margin)
+    pdf.set_fill_color(233, 240, 249)
+    pdf.set_draw_color(160, 172, 190)
+    pdf.set_text_color(20, 45, 85)
+    pdf.set_font("Helvetica", "B", 9.5)
+    pdf.cell(
+        w=w_total,
+        h=6.4,
+        text="  " + _curata_pdf_text(titlu_sub),
+        border="LTR",
+        fill=True,
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.set_text_color(20, 25, 35)
+
+    linii_continut: list[str] = []
+    for eticheta, val in elemente:
+        v_curat = _fmt_val(val, "-")
+        if "\n" in v_curat:
+            linii_continut.append(f"- {eticheta}:\n{v_curat}")
+        else:
+            linii_continut.append(f"- {eticheta}: {v_curat}")
+
+    corp_text = "\n".join(linii_continut)
+    _deseneaza_rand_tabel(
+        pdf,
+        [_curata_pdf_text(corp_text)],
+        [w_total],
+        bold=[False],
+        fill_rgb=(255, 255, 255),
+        font_size=8.6,
+        line_h=4.5,
+        pad_v=3.0,
+    )
 
 
 def _genereaza_cu_fpdf(date_audit: dict[str, Any]) -> bytes:
@@ -33,103 +184,286 @@ def _genereaza_cu_fpdf(date_audit: dict[str, Any]) -> bytes:
     el = date_audit.get("electric") or {}
     auto = date_audit.get("automatizare") or {}
     ups = date_audit.get("ups_it") or {}
-    masuri = date_audit.get("masuri_corective") or []
-    domenii = date_audit.get("rezumat_domenii") or []
+    masuri = list(date_audit.get("masuri_corective") or [])
+    domenii = list(date_audit.get("rezumat_domenii") or [])
     conc = date_audit.get("concluzii") or {}
 
     pdf = FPDF(orientation="P", unit="mm", format="A4")
-    pdf.set_margins(left=15.0, top=15.0, right=15.0)
-    pdf.set_auto_page_break(auto=True, margin=15.0)
+    pdf.set_margins(left=12.0, top=12.0, right=12.0)
+    pdf.set_auto_page_break(auto=True, margin=13.0)
     pdf.add_page()
-    w_lin = max(50.0, float(pdf.w) - float(pdf.l_margin) - float(pdf.r_margin))
+    w_tot = float(pdf.w) - float(pdf.l_margin) - float(pdf.r_margin)  # ~186 mm
 
-    def _bloc(text: Any, size: int = 9, bold: bool = False, italic: bool = False, h: float = 5.0) -> None:
-        stil = ("B" if bold else "") + ("I" if italic else "")
-        pdf.set_x(pdf.l_margin)
-        pdf.set_font("Helvetica", stil, size)
-        continut = _curata_pdf_text(text).strip() or "-"
-        pdf.multi_cell(w=w_lin, h=h, text=continut, new_x="LMARGIN", new_y="NEXT")
-
-    def _sectiune(titlu: str) -> None:
-        pdf.ln(3.0)
-        pdf.set_x(pdf.l_margin)
-        pdf.set_font("Helvetica", "B", 11)
-        pdf.set_fill_color(230, 236, 245)
-        pdf.cell(w=w_lin, h=7.0, text=_curata_pdf_text(titlu), fill=True, new_x="LMARGIN", new_y="NEXT")
-        pdf.ln(1.0)
-
-    def _camp(eticheta: str, val: Any) -> None:
-        v = str(val).strip() if val is not None and str(val).strip() != "" else "-"
-        if "\n" in v:
-            _bloc(f"{eticheta}:", size=9, bold=True, h=5.0)
-            _bloc(v, size=9, bold=False, h=4.8)
-        else:
-            _bloc(f"{eticheta}: {v}", size=9, bold=False, h=5.0)
-
-    _bloc("RAPORT DE AUDIT TEHNIC SI DIAGNOSTICARE ECHIPAMENT", size=13, bold=True, h=7.0)
-    _bloc(
-        "Evaluarea starii tehnice, constatarea neconformitatilor si planul de masuri corective / modernizare",
-        size=9,
-        italic=True,
-        h=5.0,
+    # ---------------- ANTET RAPORT ----------------
+    pdf.set_fill_color(24, 54, 96)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 13)
+    pdf.cell(
+        w=w_tot,
+        h=9.0,
+        text=_curata_pdf_text("RAPORT DE AUDIT TEHNIC SI DIAGNOSTICARE ECHIPAMENT"),
+        align="C",
+        fill=True,
+        new_x="LMARGIN",
+        new_y="NEXT",
     )
+    pdf.set_fill_color(233, 240, 249)
+    pdf.set_text_color(30, 50, 80)
+    pdf.set_font("Helvetica", "I", 8.8)
+    pdf.cell(
+        w=w_tot,
+        h=6.2,
+        text=_curata_pdf_text(
+            "Evaluarea starii tehnice, constatarea neconformitatilor si planul de masuri corective / modernizare"
+        ),
+        align="C",
+        fill=True,
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.set_text_color(20, 25, 35)
 
-    _sectiune("1. INFORMATII GENERALE & PROBLEME RECLAMATE DE OPERATORI")
-    _camp("Beneficiar / Client", info.get("beneficiar"))
-    _camp("Nr. Raport / Data", f"{info.get('nr_raport') or '-'} / {info.get('data_raport') or '-'}")
-    _camp("Echipament auditat", info.get("echipament"))
-    _camp("Model / Serie", info.get("model_serie"))
-    _camp("Locatie / Sectie", info.get("locatie_sectie"))
-    _camp("Referinta Fisa Audit", info.get("referinta_fisa"))
-    _camp("Echipa de audit", info.get("echipa_audit"))
-    _camp("Status general utilaj", info.get("status_general"))
-    _camp("Probleme reclamate de operatori", info.get("reclamatii_operatori"))
+    # ---------------- 1. INFORMATII GENERALE RAPORT ----------------
+    _deseneaza_bara_capitol(pdf, "1. INFORMATII GENERALE RAPORT", w_tot)
+    w_col_info = [w_tot / 2.0, w_tot / 2.0]
 
-    _sectiune("2. MECANICA (SUBANSAMBLURI, AXE, GHIDAJE, ROLE & LUBRIFIERE)")
-    _camp("Subansambluri si starea lor", mec.get("subansambluri_stare") or mec.get("ulei_lubrifiere"))
-    _camp("Masuratori jocuri / tolerante", mec.get("masuratori_jocuri"))
-    _camp("Comportament in functionare", mec.get("comportament_functionare"))
+    nr_rap = _fmt_val(info.get("nr_raport"), "_____")
+    dt_rap = _fmt_val(info.get("data_raport"), "____.____.202__")
+    ref_fisa = _fmt_val(info.get("referinta_fisa"), "FA-MEC-01")
+    st_gen = _fmt_val(info.get("status_general"), "Operational / Cu restrictii / Oprit")
 
-    _sectiune("3. TABLOU ELECTRIC & TERMOVIZIUNE (IR)")
-    _camp("Tablouri, circuite si componente", el.get("tablouri_componente") or el.get("zone_fierbinti"))
-    _camp("Temperaturi IR / masuratori", el.get("temperaturi_ir"))
-    _camp("Conformitate si siguranta", el.get("conformitate_siguranta"))
-
-    _sectiune("4. AUTOMATIZARE (PLC, LADDER & VARIATOARE)")
-    _camp("Diagnosticare PLC", auto.get("diagnostic_plc"))
-    _camp("Diagnosticare Variatoare", auto.get("diagnostic_variatoare"))
-    _camp("Recomandari diagnoza", auto.get("recomandari_diagnoza"))
-
-    _sectiune("5. PUTERE DE REZERVA (UPS) & INFRASTRUCTURA IT")
-    _camp("Continuitate alimentare / UPS", ups.get("continuitate_ups"))
-    _camp("Conectivitate si retea", ups.get("conectivitate_retea"))
-
-    _sectiune("6. PLAN DE MASURI CORECTIVE SI RECOMANDARI")
-    for idx, m in enumerate(masuri, start=1):
-        if not any(str(m.get(k) or "").strip() for k in ("masura", "termen")):
-            continue
-        _camp(
-            f"#{m.get('nr') or idx} [{m.get('prioritate') or '-'}] ({m.get('responsabil') or '-'}, Termen: {m.get('termen') or '-'})",
-            m.get("masura"),
+    randuri_info = [
+        (
+            f"Beneficiar / Client:\n{_fmt_val(info.get('beneficiar'))}",
+            f"Nr. Raport / Data:\n{nr_rap} / {dt_rap}",
+        ),
+        (
+            f"Echipament auditat:\n{_fmt_val(info.get('echipament'))}",
+            f"Model / Serie:\n{_fmt_val(info.get('model_serie'))}",
+        ),
+        (
+            f"Locatie / Sectie:\n{_fmt_val(info.get('locatie_sectie'))}",
+            f"Referinta Fisa Audit:\n{ref_fisa}",
+        ),
+        (
+            f"Echipa de audit:\n{_fmt_val(info.get('echipa_audit'))}",
+            f"Status general utilaj:\n{st_gen}",
+        ),
+    ]
+    for stg, dr in randuri_info:
+        _deseneaza_rand_tabel(
+            pdf,
+            [stg, dr],
+            w_col_info,
+            bold=[False, False],
+            font_size=8.6,
+            line_h=4.5,
+            pad_v=2.6,
         )
 
-    _sectiune("7. REZUMAT EXECUTIV SI SCOR DE STARE TEHNICA")
+    reclamatii = str(info.get("reclamatii_operatori") or "").strip()
+    if reclamatii:
+        _deseneaza_rand_tabel(
+            pdf,
+            [_curata_pdf_text(f"Probleme reclamate de operatori:\n{reclamatii}")],
+            [w_tot],
+            bold=[False],
+            fill_rgb=(252, 248, 236),
+            font_size=8.5,
+            line_h=4.5,
+            pad_v=2.6,
+        )
+
+    # ---------------- 2. REZUMAT EXECUTIV SI SCOR DE STARE TEHNICA ----------------
+    _deseneaza_bara_capitol(pdf, "2. REZUMAT EXECUTIV SI SCOR DE STARE TEHNICA", w_tot)
+    pdf.set_x(pdf.l_margin)
+    pdf.set_font("Helvetica", "", 8.4)
+    pdf.multi_cell(
+        w=w_tot,
+        h=4.3,
+        text=_curata_pdf_text(
+            "Prezentul raport sintetizeaza constatarile tehnice obtinute in urma auditului efectuat asupra "
+            "echipamentului, incluzand verificarile mecanice, analiza cutiei de viteze, scanarea termograficа "
+            "a tabloului electric, diagnoza PLC / variatoarelor de frecventa si evaluarea infrastructurii de "
+            "rezerva si IT."
+        ),
+        new_x="LMARGIN",
+        new_y="NEXT",
+    )
+    pdf.ln(1.5)
+
+    w_rez = [w_tot * 0.34, w_tot * 0.16, w_tot * 0.15, w_tot * 0.35]
+    _deseneaza_rand_tabel(
+        pdf,
+        ["Domeniu auditat", "Stare generala", "Nivel risc", "Observatie cheie"],
+        w_rez,
+        bold=[True, True, True, True],
+        fill_rgb=(222, 232, 246),
+        font_size=8.5,
+        aligns=["L", "C", "C", "L"],
+    )
     for d in domenii:
-        _camp(
-            d.get("domeniu") or "Domeniu",
-            f"Stare: {d.get('stare') or '-'} | Risc: {d.get('risc') or '-'} | Obs: {d.get('observatie') or '-'}",
+        _deseneaza_rand_tabel(
+            pdf,
+            [
+                _fmt_val(d.get("domeniu")),
+                _fmt_val(d.get("stare"), "Buna"),
+                _fmt_val(d.get("risc"), "Scazut"),
+                _fmt_val(d.get("observatie"), ""),
+            ],
+            w_rez,
+            bold=[False, True, True, False],
+            font_size=8.4,
+            aligns=["L", "C", "C", "L"],
         )
 
-    _sectiune("8. CONCLUZII FINALE, OPTIUNI DE CONTINUARE SI SEMNATURI")
-    _camp("Optiunea A (Interventii punctuale imediate)", conc.get("optiunea_a"))
-    _camp("Optiunea B (Proiect pilot de modernizare si monitorizare)", conc.get("optiunea_b"))
-    _camp(
-        "Auditor / Consultant Tehnic",
-        f"{conc.get('auditor_nume') or '________________'} | Functia: {conc.get('auditor_functie') or '________________'} | Data/Semnatura: {conc.get('auditor_data_semnatura') or '________________'}",
+    # ---------------- 3. CONSTATARI DETALIATE PE SUBSISTEME ----------------
+    _deseneaza_bara_capitol(pdf, "3. CONSTATARI DETALIATE PE SUBSISTEME", w_tot)
+
+    _deseneaza_subcapitol_box(
+        pdf,
+        "3.1. Starea mecanica, ghidaje si cutie de viteze",
+        [
+            (
+                "Subansambluri, axe, ghidaje, role & lubrifiere",
+                mec.get("subansambluri_stare") or mec.get("ulei_lubrifiere"),
+            ),
+            ("Masuratori jocuri / tolerante (comparator)", mec.get("masuratori_jocuri")),
+            ("Comportament in functionare", mec.get("comportament_functionare")),
+        ],
+        w_tot,
     )
-    _camp(
-        "Beneficiar / Manager Mentenanta",
-        f"{conc.get('beneficiar_nume') or '________________'} | Functia: {conc.get('beneficiar_functie') or '________________'} | Data/Semnatura: {conc.get('beneficiar_data_semnatura') or '________________'}",
+
+    _deseneaza_subcapitol_box(
+        pdf,
+        "3.2. Tablou electric si concluzii termoviziune (IR)",
+        [
+            (
+                "Tablouri, circuite, componente & zone fierbinti identificate",
+                el.get("tablouri_componente") or el.get("zone_fierbinti"),
+            ),
+            ("Temperaturi inregistrate / masuratori IR", el.get("temperaturi_ir")),
+            ("Conformitate electrica si siguranta", el.get("conformitate_siguranta")),
+        ],
+        w_tot,
+    )
+
+    _deseneaza_subcapitol_box(
+        pdf,
+        "3.3. Automatizare (PLC, Ladder Diagram si Variatoare de Frecventa)",
+        [
+            ("Diagnosticare PLC", auto.get("diagnostic_plc")),
+            ("Diagnosticare Variatoare", auto.get("diagnostic_variatoare")),
+            ("Recomandari diagnoza", auto.get("recomandari_diagnoza")),
+        ],
+        w_tot,
+    )
+
+    _deseneaza_subcapitol_box(
+        pdf,
+        "3.4. Putere de rezerva (UPS) si infrastructura IT",
+        [
+            ("Continuitate alimentare", ups.get("continuitate_ups")),
+            ("Conectivitate si retea", ups.get("conectivitate_retea")),
+        ],
+        w_tot,
+    )
+
+    # ---------------- 4. PLAN DE MASURI CORECTIVE SI RECOMANDARI ----------------
+    _deseneaza_bara_capitol(pdf, "4. PLAN DE MASURI CORECTIVE SI RECOMANDARI", w_tot)
+    w_mas = [w_tot * 0.06, w_tot * 0.44, w_tot * 0.18, w_tot * 0.14, w_tot * 0.18]
+    _deseneaza_rand_tabel(
+        pdf,
+        ["Nr.", "Masura corectiva / Interventie propusa", "Prioritate", "Termen propus", "Responsabil"],
+        w_mas,
+        bold=[True, True, True, True, True],
+        fill_rgb=(222, 232, 246),
+        font_size=8.4,
+        aligns=["C", "L", "C", "C", "C"],
+    )
+
+    while len(masuri) < 5:
+        idx_n = len(masuri) + 1
+        masuri.append({
+            "nr": idx_n,
+            "masura": "",
+            "prioritate": "Urgent (0-7 zile)" if idx_n <= 2 else ("Mediu (30 zile)" if idx_n <= 4 else "Planificat / Pilot"),
+            "termen": "",
+            "responsabil": "Client / Furnizor",
+        })
+
+    for idx, m in enumerate(masuri, start=1):
+        _deseneaza_rand_tabel(
+            pdf,
+            [
+                f"{m.get('nr') or idx}.",
+                _fmt_val(m.get("masura"), ""),
+                _fmt_val(m.get("prioritate"), "-"),
+                _fmt_val(m.get("termen"), ""),
+                _fmt_val(m.get("responsabil"), "Client / Furnizor"),
+            ],
+            w_mas,
+            bold=[True, False, False, False, False],
+            font_size=8.3,
+            aligns=["C", "L", "C", "C", "C"],
+        )
+
+    # ---------------- 5. CONCLUZII FINALE SI OPTIUNI DE CONTINUARE ----------------
+    _deseneaza_bara_capitol(pdf, "5. CONCLUZII FINALE SI OPTIUNI DE CONTINUARE PENTRU CLIENT", w_tot)
+    w_conc = [w_tot / 2.0, w_tot / 2.0]
+    _deseneaza_rand_tabel(
+        pdf,
+        [
+            "Optiunea A: Interventii punctuale imediate",
+            "Optiunea B: Proiect pilot de modernizare si monitorizare",
+        ],
+        w_conc,
+        bold=[True, True],
+        fill_rgb=(222, 232, 246),
+        font_size=8.5,
+    )
+    _deseneaza_rand_tabel(
+        pdf,
+        [
+            _fmt_val(conc.get("optiunea_a")),
+            _fmt_val(conc.get("optiunea_b")),
+        ],
+        w_conc,
+        bold=[False, False],
+        font_size=8.3,
+        line_h=4.4,
+    )
+
+    pdf.ln(3.0)
+    _deseneaza_rand_tabel(
+        pdf,
+        [
+            "Elaborat si aprobat (Auditor / Consultant Tehnic)",
+            "Acceptat (Beneficiar / Manager Mentenanta)",
+        ],
+        w_conc,
+        bold=[True, True],
+        fill_rgb=(233, 240, 249),
+        font_size=8.5,
+    )
+    semn_aud = (
+        f"Nume si prenume: {_fmt_val(conc.get('auditor_nume'), '___________________________')}\n"
+        f"Functia: {_fmt_val(conc.get('auditor_functie'), '___________________________________')}\n"
+        f"Data si semnatura: {_fmt_val(conc.get('auditor_data_semnatura'), '__________________________')}"
+    )
+    semn_ben = (
+        f"Nume si prenume: {_fmt_val(conc.get('beneficiar_nume'), '___________________________')}\n"
+        f"Functia: {_fmt_val(conc.get('beneficiar_functie'), '___________________________________')}\n"
+        f"Data si semnatura: {_fmt_val(conc.get('beneficiar_data_semnatura'), '__________________________')}"
+    )
+    _deseneaza_rand_tabel(
+        pdf,
+        [semn_aud, semn_ben],
+        w_conc,
+        bold=[False, False],
+        font_size=8.4,
+        line_h=5.2,
+        pad_v=3.5,
     )
 
     out = pdf.output()
@@ -167,36 +501,43 @@ def _genereaza_cu_reportlab(date_audit: dict[str, Any]) -> bytes:
             y -= 14
 
     _scrie("RAPORT DE AUDIT TEHNIC SI DIAGNOSTICARE ECHIPAMENT", bold=True)
-    _scrie(f"Beneficiar: {info.get('beneficiar') or '-'} | Raport: {info.get('nr_raport') or '-'} | Data: {info.get('data_raport') or '-'}")
-    _scrie(f"Echipament: {info.get('echipament') or '-'} | Model/Serie: {info.get('model_serie') or '-'} | Status: {info.get('status_general') or '-'}")
+    _scrie("1. INFORMATII GENERALE RAPORT", bold=True)
+    _scrie(f"Beneficiar: {info.get('beneficiar') or '-'} | Nr. Raport / Data: {info.get('nr_raport') or '-'} / {info.get('data_raport') or '-'}")
+    _scrie(f"Echipament: {info.get('echipament') or '-'} | Model/Serie: {info.get('model_serie') or '-'}")
+    _scrie(f"Locatie/Sectie: {info.get('locatie_sectie') or '-'} | Referinta: {info.get('referinta_fisa') or '-'}")
+    _scrie(f"Echipa audit: {info.get('echipa_audit') or '-'} | Status: {info.get('status_general') or '-'}")
     if info.get("reclamatii_operatori"):
         _scrie("Probleme reclamate de operatori:", bold=True)
         _scrie(str(info.get("reclamatii_operatori")))
+
     y -= 6
-    _scrie("2. MECANICA", bold=True)
-    _scrie(mec.get("subansambluri_stare") or mec.get("ulei_lubrifiere") or "-")
-    y -= 6
-    _scrie("3. ELECTRIC / IR", bold=True)
-    _scrie(el.get("tablouri_componente") or el.get("zone_fierbinti") or "-")
-    y -= 6
-    _scrie("4. PLC / VARIATOARE", bold=True)
-    _scrie(f"{auto.get('diagnostic_plc') or ''} | {auto.get('diagnostic_variatoare') or ''}")
-    y -= 6
-    _scrie("5. UPS / IT", bold=True)
-    _scrie(f"{ups.get('continuitate_ups') or ''} | {ups.get('conectivitate_retea') or ''}")
-    y -= 6
-    _scrie("6. MASURI CORECTIVE", bold=True)
-    for m in masuri:
-        if str(m.get("masura") or "").strip():
-            _scrie(f"- [{m.get('prioritate')}] {m.get('masura')} (Termen: {m.get('termen') or '-'}, Resp: {m.get('responsabil') or '-'})")
-    y -= 6
-    _scrie("7. REZUMAT & SCOR", bold=True)
+    _scrie("2. REZUMAT EXECUTIV SI SCOR DE STARE TEHNICA", bold=True)
     for d in domenii:
         _scrie(f"- {d.get('domeniu')}: Stare={d.get('stare')} | Risc={d.get('risc')} | {d.get('observatie') or ''}")
+
     y -= 6
-    _scrie("8. CONCLUZII & SEMNATURI", bold=True)
+    _scrie("3. CONSTATARI DETALIATE PE SUBSISTEME", bold=True)
+    _scrie("3.1. Starea mecanica, ghidaje si cutie de viteze", bold=True)
+    _scrie(mec.get("subansambluri_stare") or mec.get("ulei_lubrifiere") or "-")
+    _scrie("3.2. Tablou electric si concluzii termoviziune (IR)", bold=True)
+    _scrie(el.get("tablouri_componente") or el.get("zone_fierbinti") or "-")
+    _scrie("3.3. Automatizare (PLC, Ladder Diagram si Variatoare)", bold=True)
+    _scrie(f"{auto.get('diagnostic_plc') or ''} | {auto.get('diagnostic_variatoare') or ''}")
+    _scrie("3.4. Putere de rezerva (UPS) si infrastructura IT", bold=True)
+    _scrie(f"{ups.get('continuitate_ups') or ''} | {ups.get('conectivitate_retea') or ''}")
+
+    y -= 6
+    _scrie("4. PLAN DE MASURI CORECTIVE SI RECOMANDARI", bold=True)
+    for idx, m in enumerate(masuri, start=1):
+        _scrie(f"{idx}. [{m.get('prioritate')}] {m.get('masura') or '-'} | Termen: {m.get('termen') or '-'} | Resp: {m.get('responsabil') or '-'}")
+
+    y -= 6
+    _scrie("5. CONCLUZII FINALE SI OPTIUNI DE CONTINUARE PENTRU CLIENT", bold=True)
+    _scrie("Optiunea A:", bold=True)
     _scrie(conc.get("optiunea_a") or "")
+    _scrie("Optiunea B:", bold=True)
     _scrie(conc.get("optiunea_b") or "")
+    _scrie(f"Auditor: {conc.get('auditor_nume') or '______'} | Beneficiar: {conc.get('beneficiar_nume') or '______'}")
 
     c.save()
     return buf.getvalue()
