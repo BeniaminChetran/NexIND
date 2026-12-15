@@ -33,6 +33,7 @@ from repositories.taskuri_vizita_repository import (
     normalizeaza_stare_task_vizita,
 )
 from repositories.structura_masina_repository import StructuraMasinaRepository
+from utils.modul_parametri_subansambluri import render_modul_inregistrare_parametri_subansambluri
 
 
 _fragment = getattr(st, "fragment", None) or getattr(st, "experimental_fragment", None) or (lambda fn: fn)
@@ -2282,6 +2283,16 @@ def render_de_facut():
 
     with tab_scadente:
         _fragment_memento_intretinere()
+
+    with st.expander(
+        "📏 Înregistrare Valori Parametri Subansambluri (Același modul de înregistrare)",
+        expanded=False,
+    ):
+        render_modul_inregistrare_parametri_subansambluri(
+            context_locatie="De făcut & Teren",
+            key_prefix="mod_param_de_facut_teren",
+            on_saved_callback=StructuraMasinaRepository.clear_cache,
+        )
 
     if arat_timpi:
         st.caption(f"⏱️ Timp randare pagină: {(time.perf_counter() - t0):.2f}s")
