@@ -32,6 +32,8 @@ from repositories.taskuri_vizita_repository import (
     formateaza_termen_complet,
     normalizeaza_stare_task_vizita,
 )
+from repositories.structura_masina_repository import StructuraMasinaRepository
+
 
 _fragment = getattr(st, "fragment", None) or getattr(st, "experimental_fragment", None) or (lambda fn: fn)
 _RERUN_SUPPORTS_SCOPE = "scope" in inspect.signature(st.rerun).parameters
@@ -2176,34 +2178,63 @@ def _fragment_memento_intretinere():
     with col_z:
         zile_avans = st.selectbox(
             "Anunță-mă cu cel puțin:",
-            options=[3, 7, 14, 21, 30, 60],
+            options=[3, 7, 14, 21, 30, 60, 90],
             index=2,
             format_func=lambda x: f"{x} zile înainte",
             key="df_memento_intretinere_zile",
         )
 
     alerta_rows = incarca_memento_intretinere(zile_avans)
-    with col_info:
-        if alerta_rows:
-            st.warning(f"⏰ Ai **{len(alerta_rows)}** utilaje cu întreținerea scadentă în următoarele **{zile_avans}** zile.")
-        else:
-            st.success(f"✅ Nicio întreținere scadentă în următoarele **{zile_avans}** zile.")
+    sarcini_prev_rows = StructuraMasinaRepository.get_scadente_preventive_perioada(zile_inainte=zile_avans)
+    total_scad = len(alerta_rows) + len(sarcini_prev_rows)
 
-    if alerta_rows:
-        df_m = pd.DataFrame([
-            {
+    with col_info:
+        if total_scad:
+            st.warning(
+                f"⏰ Ai **{total_scad}** scadențe în următoarele **{zile_avans}** zile "
+                f"({len(alerta_rows)} revizii utilaje + {len(sarcini_prev_rows)} sarcini subansambluri/parametri)."
+            )
+        else:
+            st.success(f"✅ Nicio întreținere sau sarcină preventivă scadentă în următoarele **{zile_avans}** zile.")
+
+    if total_scad:
+        randuri_tabel = []
+        for r in alerta_rows:
+            z_ram = int(r.get("zile_ramase") or 0)
+            randuri_tabel.append({
+                "Tip": "🔧 Revizie utilaj",
                 "Firmă": r.get("firma") or "Fără firmă",
                 "Utilaj": r.get("utilaj") or "",
+                "Subansamblu / Piesă": "-",
+                "Sarcină / Motiv": "Întreținere periodică utilaj",
                 "Data scadentă": str(r.get("data_scadenta") or ""),
-                "Zile rămase": int(r.get("zile_ramase") or 0),
+                "Zile rămase": z_ram,
                 "Status memento": (
-                    "🚨 Depășită" if int(r.get("zile_ramase") or 0) < 0
-                    else ("⚠️ Azi" if int(r.get("zile_ramase") or 0) == 0 else "🔔 În curând")
+                    "🚨 Depășită" if z_ram < 0 else ("⚠️ Azi" if z_ram == 0 else "🔔 În curând")
                 ),
-            }
-            for r in alerta_rows
-        ])
-        st.dataframe(df_m, hide_index=True, use_container_width=True)
+            })
+
+        for sp in sarcini_prev_rows:
+            z_ram = int(sp.get("zile_ramase") or 0)
+            sub_piesa = sp.get("subansamblu_cale") or "-"
+            if sp.get("piesa_asociata"):
+                sub_piesa += f" • Piesă: {sp['piesa_asociata']}"
+            randuri_tabel.append({
+                "Tip": "🚨 Parametru declanșat" if sp.get("declansat") else "📅 Preventivă subansamblu",
+                "Firmă": sp.get("firma") or "Fără firmă",
+                "Utilaj": sp.get("utilaj") or "",
+                "Subansamblu / Piesă": sub_piesa,
+                "Sarcină / Motiv": f"{sp.get('sarcina_preventiva')} ({sp.get('motiv')})",
+                "Data scadentă": str(sp.get("data_scadenta") or ""),
+                "Zile rămase": z_ram,
+                "Status memento": (
+                    "🚨 Declanșat / Depășit" if (sp.get("declansat") or z_ram < 0)
+                    else ("⚠️ Azi" if z_ram == 0 else "🔔 În curând")
+                ),
+            })
+
+        randuri_tabel.sort(key=lambda x: (x["Zile rămase"], x["Firmă"], x["Utilaj"]))
+        st.dataframe(pd.DataFrame(randuri_tabel), hide_index=True, use_container_width=True)
 
 
 # ---------------------------------------------------------

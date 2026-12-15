@@ -13,6 +13,12 @@ from repositories.masini_repository import (
     EXTENSII_PERMISE_MASINA,
     MasiniRepository,
 )
+from repositories.piese_repository import PieseRepository
+from repositories.structura_masina_repository import (
+    OPERATORI_PRAG_PARAMETRU,
+    TIPURI_PARAMETRU_SUBANSAMBLU,
+    StructuraMasinaRepository,
+)
 from utils.sectiune_masina_cmms import render_sectiune_cmms_masina
 
 OPT_FRECVENTE = tuple(
@@ -61,6 +67,16 @@ def _formateaza_marime(marime_bytes: int | None) -> str:
     if val < 1024 * 1024:
         return f"{val / 1024:.1f} KB"
     return f"{val / (1024 * 1024):.2f} MB"
+
+
+def _parse_float_optional(raw_txt: str) -> float | None:
+    s = str(raw_txt or "").strip().replace(",", ".")
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
 
 
 def _invalideaza_cache_masini(firma_id: int | None = None):
@@ -212,53 +228,458 @@ def _afiseaza_feedback():
 
 
 def _randare_formular_adaugare(firma_id: int):
-    st.markdown("#### ➕ Adaugă Mașină Nouă")
+    # Expander închis implicit la afișarea inițială a paginii
+    with st.expander("➕ Adaugă Mașină Nouă", expanded=False):
+        st.session_state.setdefault("nou_den", "")
+        st.session_state.setdefault("nou_tip_masina", "")
+        st.session_state.setdefault("nou_serie", "")
+        st.session_state.setdefault("nou_tip_int", FRECVENTA_IMPLICITA)
+        st.session_state.setdefault("nou_interval_zile", INTERVAL_IMPLICIT_ZILE)
+        st.session_state.setdefault("nou_data_int", date.today() + timedelta(days=INTERVAL_IMPLICIT_ZILE))
 
-    st.session_state.setdefault("nou_den", "")
-    st.session_state.setdefault("nou_tip_masina", "")
-    st.session_state.setdefault("nou_serie", "")
-    st.session_state.setdefault("nou_tip_int", FRECVENTA_IMPLICITA)
-    st.session_state.setdefault("nou_interval_zile", INTERVAL_IMPLICIT_ZILE)
-    st.session_state.setdefault("nou_data_int", date.today() + timedelta(days=INTERVAL_IMPLICIT_ZILE))
+        fara_intretinere_nou = st.checkbox(
+            "🚫 Fără întreținere (utilajul nu necesită mentenanță periodică)",
+            value=False,
+            key="masini_chk_fara_intretinere_nou",
+        )
 
-    fara_intretinere_nou = st.checkbox(
-        "🚫 Fără întreținere (utilajul nu necesită mentenanță periodică)",
-        value=False,
-        key="masini_chk_fara_intretinere_nou",
+        with st.form("form_adauga_masina_noua"):
+            c1, c2 = st.columns(2)
+            with c1:
+                st.text_input("Denumire Mașină / Utilaj *", key="nou_den")
+                st.text_input("Producător / Model", key="nou_tip_masina")
+                st.text_input("Serie Fabricație", key="nou_serie")
+            with c2:
+                st.selectbox(
+                    "Frecvență / Tip Întreținere",
+                    options=list(OPT_FRECVENTE),
+                    key="nou_tip_int",
+                )
+                if not fara_intretinere_nou:
+                    st.number_input(
+                        "Durata până la următoarea întreținere (zile)",
+                        min_value=0,
+                        step=PAS_INTERVAL_ZILE,
+                        key="nou_interval_zile",
+                    )
+                    st.date_input(
+                        "Data următoarei întrețineri",
+                        key="nou_data_int",
+                    )
+                else:
+                    st.caption("ℹ️ Opțiunea **Fără întreținere** este activă — nu se setează dată de întreținere.")
+
+            st.form_submit_button(
+                "💾 Salvează Mașina",
+                type="primary",
+                on_click=_salveaza_masina_noua_cb,
+                args=(firma_id,),
+            )
+
+
+# ------------------------------------------------------------------
+# STRUCTURĂ IERARHICĂ: SUBANSAMBLU -> SUBSUBANSAMBLU -> PIESE & PARAMETRI
+# ------------------------------------------------------------------
+
+def _obtine_catalog_piese_lookup() -> tuple[list[str], dict[str, dict]]:
+    piese_all = PieseRepository.get_all() or []
+    optiuni = ["✍️ Piesă specifică mașinii (introducere manuală)"]
+    detalii: dict[str, dict] = {}
+    vazute = set()
+    for p in piese_all:
+        den = str(p.get("denumire") or "").strip()
+        if not den:
+            continue
+        cod_p = str(p.get("cod_producator") or "").strip()
+        cod_c = str(p.get("cod_comercial") or "").strip()
+        mas = str(p.get("masina_montaj") or "").strip()
+        lbl = den + (f" [{cod_p or cod_c}]" if (cod_p or cod_c) else "") + (f" ({mas})" if mas and mas != "General" else "")
+        if lbl in vazute:
+            continue
+        vazute.add(lbl)
+        optiuni.append(lbl)
+        detalii[lbl] = {
+            "piesa_id": p.get("id"),
+            "denumire": den,
+            "cod_producator": cod_p,
+            "cod_achizitie": cod_c or cod_p,
+            "furnizor": str(p.get("furnizor") or "").strip(),
+            "proprietati": str(p.get("parametri") or "").strip(),
+        }
+    return optiuni, detalii
+
+
+def _randare_bloc_piese_si_parametri_nod(
+    *,
+    nod: dict,
+    firma_id: int,
+    masina_id: int,
+    scope_prefix: str,
+    optiuni_cat: list[str],
+    detalii_cat: dict[str, dict],
+):
+    nod_id = int(nod["id"])
+    piese_nod = nod.get("piese") or []
+    param_nod = nod.get("parametri") or []
+
+    # 1. PIESE ASOCIATE ACESTUI SUBANSAMBLU / SUBSUBANSAMBLU (expander închis implicit)
+    with st.expander(f"🔩 Piese & Consumabile ({len(piese_nod)})", expanded=False):
+        if piese_nod:
+            for ps in piese_nod:
+                ps_id = int(ps["id"])
+                cod_txt = ps.get("cod_achizitie") or ps.get("cod_producator") or "-"
+                furn_txt = ps.get("furnizor") or "-"
+                prop_txt = f" • Prop: {ps['proprietati']}" if ps.get("proprietati") else ""
+                c_p1, c_p2 = st.columns([5.2, 0.8], vertical_alignment="center")
+                with c_p1:
+                    st.markdown(
+                        f"• **{ps.get('denumire_piesa')}** (Cant: `{ps.get('cantitate', 1)}`) "
+                        f"| Cod achiziție/prod.: `{cod_txt}` | Furnizor: `{furn_txt}`{prop_txt}"
+                    )
+                with c_p2:
+                    if st.button("🗑️", key=f"del_ps_{scope_prefix}_{ps_id}", help="Elimină piesa"):
+                        StructuraMasinaRepository.sterge_piesa_subansamblu(ps_id)
+                        st.rerun(scope="fragment")
+        else:
+            st.caption("Nicio piesă asociată încă la acest nivel.")
+
+        st.markdown("**Adaugă piesă / consumabil la acest nivel**")
+        sel_cat = st.selectbox(
+            "Preia din catalogul general sau definește piesă specifică utilajului",
+            options=optiuni_cat,
+            key=f"sel_cat_ps_{scope_prefix}_{nod_id}",
+        )
+        este_manual = sel_cat == "✍️ Piesă specifică mașinii (introducere manuală)"
+        ref_cat = detalii_cat.get(sel_cat, {})
+
+        with st.form(f"form_add_ps_{scope_prefix}_{nod_id}", clear_on_submit=True):
+            fp1, fp2, fp3 = st.columns([2.0, 1.3, 1.3])
+            with fp1:
+                den_ps = st.text_input(
+                    "Denumire piesă / consumabil *",
+                    value="" if este_manual else str(ref_cat.get("denumire") or ""),
+                )
+            with fp2:
+                cod_ach_ps = st.text_input(
+                    "Cod achiziție / comercial",
+                    value="" if este_manual else str(ref_cat.get("cod_achizitie") or ""),
+                )
+            with fp3:
+                cod_prod_ps = st.text_input(
+                    "Cod producător",
+                    value="" if este_manual else str(ref_cat.get("cod_producator") or ""),
+                )
+
+            fp4, fp5, fp6 = st.columns([1.4, 2.0, 0.8])
+            with fp4:
+                furn_ps = st.text_input(
+                    "Furnizor",
+                    value="" if este_manual else str(ref_cat.get("furnizor") or ""),
+                )
+            with fp5:
+                prop_ps = st.text_input(
+                    "Proprietăți specifice utilajului (ex: 24VDC, viton, 6%)",
+                    value="" if este_manual else str(ref_cat.get("proprietati") or ""),
+                )
+            with fp6:
+                cant_ps = st.number_input("Cant.", min_value=0.01, value=1.0, step=1.0, format="%.2f")
+
+            if st.form_submit_button("➕ Asociază Piesa", type="primary"):
+                try:
+                    StructuraMasinaRepository.adauga_piesa_subansamblu(
+                        firma_id=firma_id,
+                        masina_id=masina_id,
+                        subansamblu_id=nod_id,
+                        piesa_id=None if este_manual else ref_cat.get("piesa_id"),
+                        denumire_piesa=den_ps,
+                        cod_producator=cod_prod_ps,
+                        cod_achizitie=cod_ach_ps,
+                        furnizor=furn_ps,
+                        proprietati=prop_ps,
+                        cantitate=cant_ps,
+                    )
+                    st.success("✅ Piesa a fost asociată.")
+                    st.rerun(scope="fragment")
+                except ValueError as ve:
+                    st.error(f"⚠️ {ve}")
+
+    # 2. PARAMETRI MULTIPLI PE ACEST SUBANSAMBLU / SUBSUBANSAMBLU (expander închis implicit)
+    nr_declansati = sum(1 for pr in param_nod if (pr.get("evaluare") or {}).get("declansat"))
+    badge_param = f" • 🚨 {nr_declansati} declanșat(i)" if nr_declansati else ""
+    with st.expander(f"📏 Parametri & Praguri Mentenanță ({len(param_nod)}{badge_param})", expanded=False):
+        if param_nod:
+            for pr in param_nod:
+                pr_id = int(pr["id"])
+                ev = pr.get("evaluare") or {}
+                declansat = bool(ev.get("declansat"))
+                scad_ef = ev.get("data_scadenta_efectiva")
+                um_txt = f" {pr['unitate_masura']}" if pr.get("unitate_masura") else ""
+                piesa_asoc_txt = (
+                    f" • Piesă: `{pr['piesa_asociata_nume']}`"
+                    + (f" [{pr['piesa_asociata_cod_achizitie']}]" if pr.get("piesa_asociata_cod_achizitie") else "")
+                    if pr.get("piesa_asociata_nume")
+                    else ""
+                )
+
+                with st.container(border=True):
+                    stare_icon = "🚨 DECLANȘAT" if declansat else "✅ OK"
+                    scad_str = f" • Scadență: `{scad_ef.isoformat()}`" if scad_ef else ""
+                    st.markdown(
+                        f"**{pr.get('denumire_parametru')}** ({stare_icon}) — "
+                        f"Sarcină: **{pr.get('sarcina_preventiva')}**{piesa_asoc_txt}{scad_str}"
+                    )
+                    st.caption(
+                        f"Tip: {pr.get('tip_parametru')} | Regulă: {pr.get('operator_prag')} | "
+                        f"Prag min: `{pr.get('prag_min') if pr.get('prag_min') is not None else '-'}` | "
+                        f"Prag max: `{pr.get('prag_max') if pr.get('prag_max') is not None else '-'}` | "
+                        f"Status: {ev.get('motiv') or '-'}"
+                    )
+
+                    # Expander închis implicit pentru citire nouă / resetare / ștergere
+                    with st.expander("✏️ Actualizează valoare măsurată / Resetează ciclu", expanded=False):
+                        u1, u2, u3, u4 = st.columns([1.2, 1.2, 1.2, 1.0], vertical_alignment="bottom")
+                        with u1:
+                            val_num_nou = st.text_input(
+                                f"Valoare curentă{um_txt}",
+                                value="" if pr.get("valoare_curenta") is None else f"{float(pr['valoare_curenta']):g}",
+                                key=f"upd_vnum_{scope_prefix}_{pr_id}",
+                            )
+                        with u2:
+                            val_txt_nou = st.text_input(
+                                "Valoare text / stare",
+                                value=str(pr.get("valoare_curenta_text") or ""),
+                                key=f"upd_vtxt_{scope_prefix}_{pr_id}",
+                            )
+                        with u3:
+                            scad_noua = st.date_input(
+                                "Scadență estimată / limită",
+                                value=scad_ef or date.today(),
+                                key=f"upd_scad_{scope_prefix}_{pr_id}",
+                            )
+                        with u4:
+                            res_ciclu = st.checkbox(
+                                "Resetează (efectuat azi)",
+                                value=False,
+                                key=f"upd_res_{scope_prefix}_{pr_id}",
+                            )
+
+                        b_u1, b_u2 = st.columns([2, 1])
+                        if b_u1.button("💾 Salvează citirea", key=f"btn_upd_pr_{scope_prefix}_{pr_id}", type="primary"):
+                            StructuraMasinaRepository.actualizeaza_valoare_parametru(
+                                pr_id,
+                                valoare_curenta=_parse_float_optional(val_num_nou),
+                                valoare_curenta_text=val_txt_nou,
+                                data_scadenta=scad_noua,
+                                reseteaza_ciclu=res_ciclu,
+                            )
+                            st.success("✅ Parametru actualizat.")
+                            st.rerun(scope="fragment")
+                        if b_u2.button("🗑️ Șterge parametrul", key=f"btn_del_pr_{scope_prefix}_{pr_id}"):
+                            StructuraMasinaRepository.sterge_parametru_subansamblu(pr_id)
+                            st.rerun(scope="fragment")
+        else:
+            st.caption("Niciun parametru definit încă. Poți adăuga mai mulți parametri pe același subansamblu.")
+
+        st.markdown("**➕ Adaugă parametru nou pe acest subansamblu**")
+        opt_piese_asoc = {"-- Fără piesă asociată --": None}
+        for ps in piese_nod:
+            cod_lbl = ps.get("cod_achizitie") or ps.get("cod_producator") or ""
+            lbl_p = f"{ps['denumire_piesa']}" + (f" [{cod_lbl}]" if cod_lbl else "")
+            opt_piese_asoc[lbl_p] = int(ps["id"])
+
+        with st.form(f"form_add_param_{scope_prefix}_{nod_id}", clear_on_submit=True):
+            pa1, pa2, pa3 = st.columns([1.8, 1.4, 0.8])
+            with pa1:
+                den_param = st.text_input(
+                    "Denumire parametru *",
+                    placeholder="ex: Ore funcționare pompă / Concentrație emulsie / Temperatură lagăr",
+                )
+            with pa2:
+                tip_param = st.selectbox("Tip parametru", options=list(TIPURI_PARAMETRU_SUBANSAMBLU))
+            with pa3:
+                um_param = st.text_input("UM", placeholder="ore, °C, bar, %")
+
+            pa4, pa5, pa6, pa7 = st.columns([1.8, 0.9, 0.9, 1.2])
+            with pa4:
+                op_prag = st.selectbox("Condiție declanșare", options=list(OPERATORI_PRAG_PARAMETRU))
+            with pa5:
+                prag_min_txt = st.text_input("Prag minim", placeholder="ex: 6")
+            with pa6:
+                prag_max_txt = st.text_input("Prag maxim", placeholder="ex: 8 sau 2000")
+            with pa7:
+                val_ref_txt = st.text_input("Valoare ref. (text)", placeholder="ex: OK / Curat")
+
+            pa8, pa9, pa10, pa11 = st.columns([1.1, 1.1, 1.1, 1.3])
+            with pa8:
+                val_cur_txt = st.text_input("Valoare curentă (număr)", placeholder="ex: 4.5")
+            with pa9:
+                int_zile_p = st.number_input("Interval periodic (zile)", min_value=0, value=0, step=15)
+            with pa10:
+                zile_reactie_p = st.number_input("Termen execuție la depășire (zile)", min_value=0, value=3, step=1)
+            with pa11:
+                piesa_asoc_lbl = st.selectbox("Piesă / consumabil asociat", options=list(opt_piese_asoc.keys()))
+
+            sarcina_prev = st.text_input(
+                "Sarcină mentenanță preventivă declanșată *",
+                placeholder="ex: Înlocuire emulsie răcire și curățare bazin / Schimb rulmenți ax",
+            )
+
+            if st.form_submit_button("💾 Adaugă Parametrul", type="primary"):
+                try:
+                    StructuraMasinaRepository.adauga_parametru_subansamblu(
+                        firma_id=firma_id,
+                        masina_id=masina_id,
+                        subansamblu_id=nod_id,
+                        piesa_asociata_id=opt_piese_asoc.get(piesa_asoc_lbl),
+                        denumire_parametru=den_param,
+                        tip_parametru=tip_param,
+                        unitate_masura=um_param,
+                        operator_prag=op_prag,
+                        prag_min=_parse_float_optional(prag_min_txt),
+                        prag_max=_parse_float_optional(prag_max_txt),
+                        valoare_referinta_text=val_ref_txt,
+                        valoare_curenta=_parse_float_optional(val_cur_txt),
+                        valoare_curenta_text=val_cur_txt if _parse_float_optional(val_cur_txt) is None else "",
+                        interval_zile=int(int_zile_p),
+                        zile_termen_reactie=int(zile_reactie_p),
+                        sarcina_preventiva=sarcina_prev,
+                    )
+                    st.success(f"✅ Parametrul **{den_param}** a fost adăugat.")
+                    st.rerun(scope="fragment")
+                except ValueError as ve:
+                    st.error(f"⚠️ {ve}")
+
+
+@st.fragment
+def _randare_structura_ierarhica_masina(m: dict, firma_id: int):
+    mid = int(m["id"])
+    structura = StructuraMasinaRepository.get_structura_masina(mid)
+    optiuni_cat, detalii_cat = _obtine_catalog_piese_lookup()
+
+    st.caption(
+        "Definește structura utilajului pe niveluri: **Subansamblu → Subsubansamblu**, "
+        "iar la fiecare nivel poți asocia **piese** și **mai mulți parametri** de monitorizare."
     )
 
-    with st.form("form_adauga_masina_noua"):
-        c1, c2 = st.columns(2)
-        with c1:
-            st.text_input("Denumire Mașină / Utilaj *", key="nou_den")
-            st.text_input("Producător / Model", key="nou_tip_masina")
-            st.text_input("Serie Fabricație", key="nou_serie")
-        with c2:
-            st.selectbox(
-                "Frecvență / Tip Întreținere",
-                options=list(OPT_FRECVENTE),
-                key="nou_tip_int",
-            )
-            if not fara_intretinere_nou:
-                st.number_input(
-                    "Durata până la următoarea întreținere (zile)",
-                    min_value=0,
-                    step=PAS_INTERVAL_ZILE,
-                    key="nou_interval_zile",
-                )
-                st.date_input(
-                    "Data următoarei întrețineri",
-                    key="nou_data_int",
-                )
-            else:
-                st.caption("ℹ️ Opțiunea **Fără întreținere** este activă — nu se setează dată de întreținere.")
+    # Formular adăugare subansamblu principal într-un expander închis implicit
+    with st.expander("➕ Adaugă Subansamblu Principal", expanded=False):
+        with st.form(f"form_add_sub_principal_{firma_id}_{mid}", clear_on_submit=True):
+            s1, s2, s3 = st.columns([2.0, 1.2, 2.0])
+            with s1:
+                den_sub = st.text_input("Denumire Subansamblu *", placeholder="ex: Sistem de răcire / Ax principal / Grup hidraulic")
+            with s2:
+                cod_sub = st.text_input("Cod intern / poziție", placeholder="ex: SUB-01")
+            with s3:
+                desc_sub = st.text_input("Descriere / Observații", placeholder="opțional")
 
-        st.form_submit_button(
-            "💾 Salvează Mașina",
-            type="primary",
-            on_click=_salveaza_masina_noua_cb,
-            args=(firma_id,),
+            if st.form_submit_button("💾 Creează Subansamblul", type="primary"):
+                try:
+                    StructuraMasinaRepository.adauga_nod_structura(
+                        firma_id=firma_id,
+                        masina_id=mid,
+                        parinte_id=None,
+                        denumire=den_sub,
+                        cod_intern=cod_sub,
+                        descriere=desc_sub,
+                    )
+                    st.success(f"✅ Subansamblul **{den_sub}** a fost creat.")
+                    st.rerun(scope="fragment")
+                except ValueError as ve:
+                    st.error(f"⚠️ {ve}")
+
+    if not structura:
+        st.info("Nu există încă subansambluri definite pentru această mașină.")
+        return
+
+    for sub in structura:
+        sub_id = int(sub["id"])
+        sub_cod = f" [{sub['cod_intern']}]" if sub.get("cod_intern") else ""
+        nr_subsub = len(sub.get("subsubansambluri") or [])
+        nr_piese_s = len(sub.get("piese") or [])
+        nr_param_s = len(sub.get("parametri") or [])
+        nr_alerte_s = sum(1 for pr in (sub.get("parametri") or []) if (pr.get("evaluare") or {}).get("declansat"))
+        for ss in (sub.get("subsubansambluri") or []):
+            nr_alerte_s += sum(1 for pr in (ss.get("parametri") or []) if (pr.get("evaluare") or {}).get("declansat"))
+
+        alerta_tag = f" • 🚨 {nr_alerte_s} alertă" if nr_alerte_s else ""
+        titlu_sub = (
+            f"📦 {sub['denumire']}{sub_cod} "
+            f"({nr_subsub} subsubansambluri • {nr_piese_s} piese • {nr_param_s} param.{alerta_tag})"
         )
+
+        # Fiecare subansamblu este într-un expander închis implicit când nu lucrezi în el
+        with st.expander(titlu_sub, expanded=False):
+            if sub.get("descriere"):
+                st.caption(sub["descriere"])
+
+            # Piese și parametri la nivel de Subansamblu
+            _randare_bloc_piese_si_parametri_nod(
+                nod=sub,
+                firma_id=firma_id,
+                masina_id=mid,
+                scope_prefix=f"sub_{sub_id}",
+                optiuni_cat=optiuni_cat,
+                detalii_cat=detalii_cat,
+            )
+
+            # Adăugare Subsubansamblu (expander închis implicit)
+            with st.expander("➕ Adaugă Subsubansamblu în acest subansamblu", expanded=False):
+                with st.form(f"form_add_subsub_{sub_id}", clear_on_submit=True):
+                    ss1, ss2, ss3 = st.columns([2.0, 1.2, 2.0])
+                    with ss1:
+                        den_ss = st.text_input("Denumire Subsubansamblu *", placeholder="ex: Electropompă recirculare / Bazin emulsie")
+                    with ss2:
+                        cod_ss = st.text_input("Cod intern", placeholder="ex: SUB-01.1")
+                    with ss3:
+                        desc_ss = st.text_input("Descriere", placeholder="opțional")
+
+                    if st.form_submit_button("💾 Creează Subsubansamblul", type="primary"):
+                        try:
+                            StructuraMasinaRepository.adauga_nod_structura(
+                                firma_id=firma_id,
+                                masina_id=mid,
+                                parinte_id=sub_id,
+                                denumire=den_ss,
+                                cod_intern=cod_ss,
+                                descriere=desc_ss,
+                            )
+                            st.success(f"✅ Subsubansamblul **{den_ss}** a fost creat.")
+                            st.rerun(scope="fragment")
+                        except ValueError as ve:
+                            st.error(f"⚠️ {ve}")
+
+            # Lista Subsubansamblurilor (fiecare în expander închis implicit)
+            for ss in (sub.get("subsubansambluri") or []):
+                ss_id = int(ss["id"])
+                ss_cod = f" [{ss['cod_intern']}]" if ss.get("cod_intern") else ""
+                nr_p_ss = len(ss.get("piese") or [])
+                nr_pr_ss = len(ss.get("parametri") or [])
+                nr_al_ss = sum(1 for pr in (ss.get("parametri") or []) if (pr.get("evaluare") or {}).get("declansat"))
+                al_ss_tag = f" • 🚨 {nr_al_ss}" if nr_al_ss else ""
+
+                with st.expander(
+                    f"↳ 🔧 Subsubansamblu: {ss['denumire']}{ss_cod} ({nr_p_ss} piese • {nr_pr_ss} param.{al_ss_tag})",
+                    expanded=False,
+                ):
+                    if ss.get("descriere"):
+                        st.caption(ss["descriere"])
+
+                    _randare_bloc_piese_si_parametri_nod(
+                        nod=ss,
+                        firma_id=firma_id,
+                        masina_id=mid,
+                        scope_prefix=f"subsub_{ss_id}",
+                        optiuni_cat=optiuni_cat,
+                        detalii_cat=detalii_cat,
+                    )
+
+                    if st.button("🗑️ Șterge Subsubansamblul", key=f"del_subsub_{ss_id}"):
+                        StructuraMasinaRepository.sterge_nod_structura(ss_id)
+                        st.rerun(scope="fragment")
+
+            if st.button("🗑️ Șterge Subansamblul (și subsubansamblurile lui)", key=f"del_sub_{sub_id}"):
+                StructuraMasinaRepository.sterge_nod_structura(sub_id)
+                st.rerun(scope="fragment")
 
 
 @st.fragment
@@ -266,8 +687,6 @@ def _randare_parametri_echipament(m: dict, firma_id: int):
     mid = int(m["id"])
     key_prefix = f"param_{firma_id}_{mid}"
     param_dict = m.get("parametri_tehnici_json") if isinstance(m.get("parametri_tehnici_json"), dict) else {}
-
-    st.markdown("##### 📐 Parametri tehnici & de funcționare")
 
     with st.form(f"form_parametri_masina_{firma_id}_{mid}"):
         p1, p2 = st.columns(2)
@@ -344,7 +763,6 @@ def _randare_documente_echipament(m: dict, firma_id: int):
     mid = int(m["id"])
     key_prefix = f"doc_{firma_id}_{mid}"
 
-    st.markdown("##### 📁 Documentație, Scheme Electrice, Desene & Poze")
     st.caption(
         f"Formate acceptate: {', '.join(ext.upper() for ext in EXTENSII_PERMISE)} "
         f"(max. {MAX_DOC_SIZE_MB} MB / fișier)."
@@ -477,95 +895,98 @@ def _randare_detalii_utilaj(m: dict, firma_id: int):
     este_fara = bool(m.get("fara_intretinere", False))
     denumire_curenta = str(m.get("denumire") or "")
 
-    fara_int_edit = st.checkbox(
-        "🚫 Fără întreținere",
-        value=este_fara,
-        key=f"chk_fara_int_edit_{firma_id}_{mid}",
-    )
+    # 1. Date generale utilaj în expander închis implicit când nu lucrezi în el
+    with st.expander("✏️ Date Generale & Mentenanță Periodic Utilaj", expanded=False):
+        fara_int_edit = st.checkbox(
+            "🚫 Fără întreținere",
+            value=este_fara,
+            key=f"chk_fara_int_edit_{firma_id}_{mid}",
+        )
 
-    int_curent = int(m.get("interval_intretinere_zile") or 0)
-    interval_default = int_curent if int_curent > 0 else INTERVAL_IMPLICIT_ZILE
-    ultima_raw = m.get("ultima_intretinere")
-    ultima_are_valoare = _are_valoare_data(ultima_raw)
+        int_curent = int(m.get("interval_intretinere_zile") or 0)
+        interval_default = int_curent if int_curent > 0 else INTERVAL_IMPLICIT_ZILE
+        ultima_raw = m.get("ultima_intretinere")
+        ultima_are_valoare = _are_valoare_data(ultima_raw)
 
-    st.session_state.setdefault(f"{key_prefix}_den", denumire_curenta)
-    st.session_state.setdefault(f"{key_prefix}_tip", str(m.get("tip_masina") or ""))
-    st.session_state.setdefault(f"{key_prefix}_serie", str(m.get("serie") or ""))
+        st.session_state.setdefault(f"{key_prefix}_den", denumire_curenta)
+        st.session_state.setdefault(f"{key_prefix}_tip", str(m.get("tip_masina") or ""))
+        st.session_state.setdefault(f"{key_prefix}_serie", str(m.get("serie") or ""))
 
-    frec_curenta = str(m.get("tip_intretinere") or FRECVENTA_IMPLICITA)
-    frec_valida = frec_curenta if frec_curenta in OPT_FRECVENTE else FRECVENTA_IMPLICITA
-    st.session_state.setdefault(f"{key_prefix}_frec", frec_valida)
-    st.session_state.setdefault(f"{key_prefix}_interval", interval_default)
-    st.session_state.setdefault(f"{key_prefix}_ultima", _parse_date_sigur(ultima_raw, date.today()))
-    st.session_state.setdefault(
-        f"{key_prefix}_data_urm",
-        _parse_date_sigur(
-            m.get("data_intretinere"),
-            date.today() + timedelta(days=interval_default),
-        ),
-    )
+        frec_curenta = str(m.get("tip_intretinere") or FRECVENTA_IMPLICITA)
+        frec_valida = frec_curenta if frec_curenta in OPT_FRECVENTE else FRECVENTA_IMPLICITA
+        st.session_state.setdefault(f"{key_prefix}_frec", frec_valida)
+        st.session_state.setdefault(f"{key_prefix}_interval", interval_default)
+        st.session_state.setdefault(f"{key_prefix}_ultima", _parse_date_sigur(ultima_raw, date.today()))
+        st.session_state.setdefault(
+            f"{key_prefix}_data_urm",
+            _parse_date_sigur(
+                m.get("data_intretinere"),
+                date.today() + timedelta(days=interval_default),
+            ),
+        )
 
-    with st.form(f"form_editeaza_masina_{firma_id}_{mid}"):
-        e1, e2 = st.columns(2)
-        with e1:
-            st.text_input("Denumire Mașină / Utilaj *", key=f"{key_prefix}_den")
-            st.text_input("Producător / Model", key=f"{key_prefix}_tip")
-            st.text_input("Serie Fabricație", key=f"{key_prefix}_serie")
+        with st.form(f"form_editeaza_masina_{firma_id}_{mid}"):
+            e1, e2 = st.columns(2)
+            with e1:
+                st.text_input("Denumire Mașină / Utilaj *", key=f"{key_prefix}_den")
+                st.text_input("Producător / Model", key=f"{key_prefix}_tip")
+                st.text_input("Serie Fabricație", key=f"{key_prefix}_serie")
 
-        with e2:
-            st.selectbox(
-                "Frecvență / Tip Întreținere",
-                options=list(OPT_FRECVENTE),
-                key=f"{key_prefix}_frec",
-            )
-            st.number_input(
-                "Durata până la următoarea întreținere (zile)",
-                min_value=0,
-                step=PAS_INTERVAL_ZILE,
-                key=f"{key_prefix}_interval",
-            )
-            st.date_input(
-                "Ultima întreținere",
-                key=f"{key_prefix}_ultima",
-            )
-
-            if not fara_int_edit:
-                st.date_input(
-                    "Data următoarei întrețineri",
-                    key=f"{key_prefix}_data_urm",
+            with e2:
+                st.selectbox(
+                    "Frecvență / Tip Întreținere",
+                    options=list(OPT_FRECVENTE),
+                    key=f"{key_prefix}_frec",
                 )
-            else:
-                st.caption("ℹ️ Mașina este marcată **Fără întreținere** — data următoarei întrețineri va fi golită.")
+                st.number_input(
+                    "Durata până la următoarea întreținere (zile)",
+                    min_value=0,
+                    step=PAS_INTERVAL_ZILE,
+                    key=f"{key_prefix}_interval",
+                )
+                st.date_input(
+                    "Ultima întreținere",
+                    key=f"{key_prefix}_ultima",
+                )
 
-        b_save, b_del = st.columns([2, 1])
-        b_save.form_submit_button(
-            "💾 Salvează Modificările",
-            type="primary",
-            on_click=_actualizeaza_masina_cb,
-            args=(mid, firma_id, ultima_are_valoare),
-        )
-        b_del.form_submit_button(
-            "🗑️ Șterge Mașina",
-            on_click=_sterge_masina_cb,
-            args=(mid, firma_id, denumire_curenta),
-        )
+                if not fara_int_edit:
+                    st.date_input(
+                        "Data următoarei întrețineri",
+                        key=f"{key_prefix}_data_urm",
+                    )
+                else:
+                    st.caption("ℹ️ Mașina este marcată **Fără întreținere** — data următoarei întrețineri va fi golită.")
 
-    tab_cmms, tab_param, tab_doc = st.tabs([
-        "⚙️ CMMS & Sisteme",
-        "📐 Parametri Echipament",
-        "📁 Documente, Scheme & Poze",
-    ])
+            b_save, b_del = st.columns([2, 1])
+            b_save.form_submit_button(
+                "💾 Salvează Modificările",
+                type="primary",
+                on_click=_actualizeaza_masina_cb,
+                args=(mid, firma_id, ultima_are_valoare),
+            )
+            b_del.form_submit_button(
+                "🗑️ Șterge Mașina",
+                on_click=_sterge_masina_cb,
+                args=(mid, firma_id, denumire_curenta),
+            )
 
-    with tab_cmms:
+    # 2. Subansambluri -> Subsubansambluri -> Piese & Parametri (expander închis implicit)
+    with st.expander("🧩 Subansambluri, Subsubansambluri, Piese & Parametri", expanded=False):
+        _randare_structura_ierarhica_masina(m, firma_id)
+
+    # 3. CMMS & Sisteme (expander închis implicit)
+    with st.expander("⚙️ CMMS, Parole & Seturi Parametri", expanded=False):
         render_sectiune_cmms_masina(
             firma_id=firma_id,
             masina_obj=m,
         )
 
-    with tab_param:
+    # 4. Parametri Echipament (expander închis implicit)
+    with st.expander("📐 Parametri Tehnici Echipament", expanded=False):
         _randare_parametri_echipament(m, firma_id)
 
-    with tab_doc:
+    # 5. Documente, Scheme & Poze (expander închis implicit)
+    with st.expander("📁 Documente, Scheme Electrice & Poze", expanded=False):
         _randare_documente_echipament(m, firma_id)
 
 
@@ -585,9 +1006,10 @@ def _randare_lista_utilaje(firma_id: int, sel_firma: str):
         eticheta_int = "🚫 Fără întreținere" if este_fara else f"📅 Următoarea: {m.get('data_intretinere') or '-'}"
         este_deschis = masina_activa_id == mid
 
+        # Expander-ul fiecărui utilaj este închis implicit la afișarea inițială (masina_activa_id is None)
         with st.expander(f"⚙️ {m.get('denumire')} ({eticheta_int})", expanded=este_deschis):
             if st.button(
-                "🔼 Închide detaliile" if este_deschis else "✏️ Editează / Vezi CMMS",
+                "🔼 Închide detaliile" if este_deschis else "✏️ Deschide structură, parametri & detalii",
                 key=f"btn_toggle_{firma_id}_{mid}",
             ):
                 st.session_state[activ_key] = None if este_deschis else mid

@@ -2,11 +2,13 @@
 # --- pages/dashboard.py (Indicatori & Analiză) -
 # ------------------------------------------------
 
+from datetime import date, timedelta
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
 from config import db_cursor
+from repositories.structura_masina_repository import StructuraMasinaRepository
 
 SQL_NU_ESTE_INCHISA_STARE_FINALA = """
     LOWER(
@@ -222,6 +224,7 @@ def _goleste_cache_analiza():
             fn.clear()
         except Exception:
             pass
+    StructuraMasinaRepository.clear_cache()
 
 
 def render_dashboard():
@@ -263,33 +266,71 @@ def render_dashboard():
     m_r2.metric("⚡ Reparații Electronice Reușite", f"{reusite_el} / {total_el}", delta=pct_el)
 
     st.markdown("---")
-    st.subheader("📅 Întrețineri Scadente")
-    col_z, col_info = st.columns([1.4, 3.6], vertical_alignment="bottom")
+    st.subheader("📅 Întrețineri & Sarcini Preventive Scadente")
+    col_z, col_custom, col_info = st.columns([1.3, 1.5, 2.2], vertical_alignment="bottom")
     with col_z:
         zile_avans = st.selectbox(
-            "Prag scadență:",
-            options=[3, 7, 14, 21, 30, 60],
+            "Perioadă scadență:",
+            options=[3, 7, 14, 21, 30, 60, 90],
             index=2,
-            format_func=lambda x: f"{x} zile",
+            format_func=lambda x: f"Următoarele {x} zile",
             key="dash_memento_intretinere_zile",
         )
-    alerta_rows = incarca_memento_intretinere(zile_avans)
+    with col_custom:
+        pana_la_data = st.date_input(
+            "Sau până la data de:",
+            value=date.today() + timedelta(days=zile_avans),
+            key="dash_memento_data_limita",
+        )
+
+    zile_efective = max(0, (pana_la_data - date.today()).days)
+    alerta_rows = incarca_memento_intretinere(zile_efective)
+    sarcini_preventive_rows = StructuraMasinaRepository.get_scadente_preventive_perioada(
+        zile_inainte=zile_efective,
+        data_end=pana_la_data,
+    )
+
+    total_scadente = len(alerta_rows) + len(sarcini_preventive_rows)
     with col_info:
-        if alerta_rows:
-            st.warning(f"⏰ **{len(alerta_rows)}** utilaje cu întreținerea scadentă în **{zile_avans}** zile.")
+        if total_scadente:
+            st.warning(
+                f"⏰ **{total_scadente}** scadențe până la **{pana_la_data.isoformat()}** "
+                f"({len(alerta_rows)} revizii utilaje + {len(sarcini_preventive_rows)} sarcini subansambluri/parametri)."
+            )
         else:
-            st.success(f"✅ Nicio întreținere scadentă în următoarele **{zile_avans}** zile.")
-    if alerta_rows:
+            st.success(f"✅ Nicio întreținere sau sarcină preventivă scadentă până la **{pana_la_data.isoformat()}**.")
+
+    if total_scadente:
+        randuri_combinate = []
+        for r in alerta_rows:
+            randuri_combinate.append({
+                "Tip": "🔧 Revizie generală utilaj",
+                "Firmă": r.get("firma") or "Fără firmă",
+                "Utilaj": r.get("utilaj") or "",
+                "Subansamblu / Piesă": "-",
+                "Sarcină / Motiv": "Întreținere periodică utilaj",
+                "Scadență": str(r.get("data_scadenta") or ""),
+                "Zile": int(r.get("zile_ramase") or 0),
+            })
+
+        for sp in sarcini_preventive_rows:
+            sub_piesa = sp.get("subansamblu_cale") or "-"
+            if sp.get("piesa_asociata"):
+                sub_piesa += f" • Piesă: {sp['piesa_asociata']}"
+            prefix_alerta = "🚨 " if sp.get("declansat") else "📅 "
+            randuri_combinate.append({
+                "Tip": f"{prefix_alerta}Mentenanță preventivă",
+                "Firmă": sp.get("firma") or "Fără firmă",
+                "Utilaj": sp.get("utilaj") or "",
+                "Subansamblu / Piesă": sub_piesa,
+                "Sarcină / Motiv": f"{sp.get('sarcina_preventiva')} ({sp.get('motiv')})",
+                "Scadență": str(sp.get("data_scadenta") or ""),
+                "Zile": int(sp.get("zile_ramase") or 0),
+            })
+
+        randuri_combinate.sort(key=lambda x: (x["Zile"], x["Firmă"], x["Utilaj"]))
         st.dataframe(
-            pd.DataFrame([
-                {
-                    "Firmă": r.get("firma") or "Fără firmă",
-                    "Utilaj": r.get("utilaj") or "",
-                    "Scadență": str(r.get("data_scadenta") or ""),
-                    "Zile": int(r.get("zile_ramase") or 0),
-                }
-                for r in alerta_rows
-            ]),
+            pd.DataFrame(randuri_combinate),
             hide_index=True,
             use_container_width=True,
         )
