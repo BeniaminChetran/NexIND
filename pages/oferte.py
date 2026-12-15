@@ -969,6 +969,3 @@ def render_oferte() -> None:
                 on_click=_cb_inchide_pdf,
             )
         _deschide_pdf_in_browser(st.session_state["oferta_pdf_bytes"], nume_fisier_pdf)
-```[cite: 7]
-
-Dacă în `MasiniRepository` / tabela `masini` câmpurile au alte nume decât cele verificate (`locatie`, `locatie_masina`, `punct_lucru`, `adresa` și `distanta_km`, `km_dus_intors`, `km`, `distanta`), spune-mi numele exact al coloanelor din `masini` și le ajustăm imediat[cite: 7].

@@ -29,7 +29,6 @@ from repositories.setari_repository import SetariRepository
 from repositories.taskuri_vizita_repository import (
     OPTIUNI_STARE_TASK_VIZITA,
     TaskuriVizitaRepository,
-    formateaza_ora_limita,
     formateaza_termen_complet,
     normalizeaza_stare_task_vizita,
 )
@@ -164,6 +163,64 @@ def _parse_json_list(raw_val) -> list:
         except Exception:
             return []
     return []
+
+
+def _parse_data_si_ora_limita(raw_data, raw_ora) -> datetime.datetime | None:
+    if raw_data is None:
+        return None
+    if isinstance(raw_data, datetime.datetime):
+        d_part = raw_data.date()
+    elif isinstance(raw_data, datetime.date):
+        d_part = raw_data
+    else:
+        s_d = str(raw_data).strip()[:10]
+        if not s_d:
+            return None
+        try:
+            d_part = datetime.date.fromisoformat(s_d)
+        except Exception:
+            return None
+
+    t_part = datetime.time(23, 59, 59)
+    if raw_ora is not None and str(raw_ora).strip():
+        if isinstance(raw_ora, datetime.time):
+            t_part = raw_ora
+        elif isinstance(raw_ora, datetime.datetime):
+            t_part = raw_ora.time()
+        else:
+            s_t = str(raw_ora).strip()[:8]
+            for fmt in ("%H:%M:%S", "%H:%M"):
+                try:
+                    t_part = datetime.datetime.strptime(s_t, fmt).time()
+                    break
+                except Exception:
+                    continue
+
+    return datetime.datetime.combine(d_part, t_part)
+
+
+def _este_task_overdue(task_row: dict, acum: datetime.datetime | None = None) -> bool:
+    stare_norm = normalizeaza_stare_task_vizita(task_row.get("stare"))
+    if stare_norm == "Finalizat":
+        return False
+    limita_dt = _parse_data_si_ora_limita(task_row.get("de_facut_pana_la"), task_row.get("ora_limita"))
+    if limita_dt is None:
+        return False
+    ref_dt = acum or datetime.datetime.now()
+    return ref_dt > limita_dt
+
+
+def _cheie_sortare_task(task_row: dict):
+    stare_norm = normalizeaza_stare_task_vizita(task_row.get("stare"))
+    este_finalizat = 1 if stare_norm == "Finalizat" else 0
+    este_overdue = 0 if _este_task_overdue(task_row) else 1
+    este_urgent = 0 if stare_norm == "Urgent" else 1
+
+    limita_dt = _parse_data_si_ora_limita(task_row.get("de_facut_pana_la"), task_row.get("ora_limita"))
+    data_viz_dt = _parse_data_si_ora_limita(task_row.get("data_vizita"), datetime.time(23, 59, 59))
+    sort_dt = limita_dt or data_viz_dt or datetime.datetime.max
+
+    return (este_finalizat, este_overdue, este_urgent, sort_dt, _to_int_or_none(task_row.get("id")) or 0)
 
 
 # ---------------------------------------------------------
@@ -354,8 +411,8 @@ class _DeFacutDataAdapter:
                         'Fără firmă' AS firma,
                         denumire AS utilaj,
                         CAST(data_intretinere AS DATE) AS data_scadenta,
-                        (CAST(data_intretinere AS DATE) - CURRENT_DATE) AS zile_ramase
-                    FROM masini
+                        (CAST(m.data_intretinere AS DATE) - CURRENT_DATE) AS zile_ramase
+                    FROM masini m
                     WHERE COALESCE(fara_intretinere, FALSE) = FALSE
                       AND data_intretinere IS NOT NULL
                       AND CAST(data_intretinere AS DATE) <= (CURRENT_DATE + make_interval(days => %s))
@@ -869,7 +926,7 @@ def _aplica_rutare_birou(task_row: dict, destinatie: str, stare_noua: str, text_
 
 
 # ---------------------------------------------------------
-# SECȚIUNEA 1: TASK-URI URGENTE & CERERI OPERATORI LA VEDERE
+# SECȚIUNEA 1: TOATE TASK-URILE (PORT. URGENT / ROȘU OVERDUE)
 # ---------------------------------------------------------
 
 def render_taskuri_urgente_si_operatori(taskuri: list[dict]):
@@ -878,46 +935,80 @@ def render_taskuri_urgente_si_operatori(taskuri: list[dict]):
     except Exception as exc:
         st.caption(f"ℹ️ Notificările operatorilor nu sunt disponibile momentan ({exc}).")
 
-    taskuri_urgente = [t for t in taskuri if t.get("stare") == "Urgent"]
-    st.subheader("🚨 Task-uri Urgente")
+    st.markdown("<div style='font-size:1.05rem;font-weight:700;margin:4px 0 8px 0;'>📋 Task-uri (ordonate după importanță & dată)</div>", unsafe_allow_html=True)
 
-    if not taskuri_urgente:
-        st.success("✅ Niciun task urgent în așteptare.")
+    if not taskuri:
+        st.success("✅ Niciun task înregistrat.")
         return
 
-    for t in taskuri_urgente:
+    acum = datetime.datetime.now()
+    taskuri_sortate = sorted(taskuri, key=_cheie_sortare_task)
+
+    for t in taskuri_sortate:
         tid = int(t["id"])
+        stare_norm = normalizeaza_stare_task_vizita(t.get("stare"))
+        is_overdue = _este_task_overdue(t, acum)
+        is_urgent = stare_norm == "Urgent"
+        is_done = stare_norm == "Finalizat"
+
+        if is_overdue:
+            bg_col = "#FEF2F2"
+            border_col = "#DC2626"
+            head_col = "#B91C1C"
+            body_col = "#7F1D1D"
+            badge_txt = " • <span style='background:#DC2626;color:#FFFFFF;padding:1px 6px;border-radius:4px;font-size:0.72rem;font-weight:700;'>OVERDUE</span>"
+        elif is_urgent:
+            bg_col = "#FFF7ED"
+            border_col = "#EA580C"
+            head_col = "#C2410C"
+            body_col = "#7C2D12"
+            badge_txt = " • <span style='background:#EA580C;color:#FFFFFF;padding:1px 6px;border-radius:4px;font-size:0.72rem;font-weight:700;'>URGENT</span>"
+        elif is_done:
+            bg_col = "#F0FDF4"
+            border_col = "#16A34A"
+            head_col = "#166534"
+            body_col = "#14532D"
+            badge_txt = " • <span style='font-size:0.74rem;font-weight:600;'>FINALIZAT</span>"
+        else:
+            bg_col = "#F8FAFC"
+            border_col = "#64748B"
+            head_col = "#334155"
+            body_col = "#1E293B"
+            badge_txt = f" • <span style='font-size:0.74rem;font-weight:600;'>{stare_norm.upper()}</span>"
+
         termen_txt = formateaza_termen_complet(t.get("de_facut_pana_la"), t.get("ora_limita"))
         masina_txt = f" • {t.get('masina')}" if t.get("masina") else ""
+        nota_txt = str(t.get("note_vizita") or "")
 
-        c_txt, c_done = st.columns([5.8, 1.2], vertical_alignment="center")
+        c_txt, c_done = st.columns([6.0, 1.0], vertical_alignment="center")
         with c_txt:
             st.markdown(
                 f"""
-                <div style="background:#FEF2F2;border-left:5px solid #DC2626;padding:10px 14px;margin-bottom:6px;border-radius:6px;">
-                    <div style="color:#B91C1C;font-size:1.05rem;font-weight:700;">
-                        🚨 {t.get('firma') or '-'}{masina_txt} • ⏰ Până la: <b>{termen_txt}</b>
+                <div style="background:{bg_col};border-left:4px solid {border_col};padding:6px 10px;margin-bottom:4px;border-radius:5px;line-height:1.25;">
+                    <div style="color:{head_col};font-size:0.78rem;font-weight:600;">
+                        {t.get('firma') or '-'}{masina_txt} • ⏰ {termen_txt}{badge_txt}
                     </div>
-                    <div style="color:#7F1D1D;font-size:1.0rem;margin-top:4px;">
-                        {t.get('note_vizita') or ''}
+                    <div style="color:{body_col};font-size:0.84rem;font-weight:500;margin-top:2px;">
+                        {nota_txt}
                     </div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
         with c_done:
-            if st.button("✅ Rezolvat", key=f"btn_urg_done_{tid}", use_container_width=True):
-                if hasattr(TaskuriVizitaRepository, "mark_completed"):
-                    TaskuriVizitaRepository.mark_completed(tid)
-                else:
-                    TaskuriVizitaRepository.update(
-                        tid,
-                        str(t.get("note_vizita") or ""),
-                        "Finalizat",
-                        de_facut_pana_la=t.get("de_facut_pana_la"),
-                    )
-                _goleste_cache_taskuri()
-                _rerun_app("✅ Task urgent marcat ca Finalizat.")
+            if not is_done:
+                if st.button("✓", key=f"btn_urg_done_{tid}", help="Marchează task-ul ca Finalizat", use_container_width=True):
+                    if hasattr(TaskuriVizitaRepository, "mark_completed"):
+                        TaskuriVizitaRepository.mark_completed(tid)
+                    else:
+                        TaskuriVizitaRepository.update(
+                            tid,
+                            nota_txt,
+                            "Finalizat",
+                            de_facut_pana_la=t.get("de_facut_pana_la"),
+                        )
+                    _goleste_cache_taskuri()
+                    _rerun_app("✅ Task marcat ca Finalizat.")
 
 
 # ---------------------------------------------------------
@@ -1062,7 +1153,7 @@ def render_introducere_rapida(taskuri: list[dict]):
     firme_nume, nume_to_id = _obtine_harta_firme_cached()
     masini_all = _obtine_masini_cached()
 
-    with st.expander("➕ Notiță / Task Rapid", expanded=True):
+    with st.expander("➕ Notiță / Task Rapid", expanded=False):
         if not firme_nume:
             st.warning("⚠️ Nu există firme înregistrate în baza de date.")
         else:
@@ -1154,18 +1245,20 @@ def render_introducere_rapida(taskuri: list[dict]):
 # ---------------------------------------------------------
 
 def _randeaza_carduri_revizuire_birou(task_list: list[dict], prefix_grp: str):
-    for t in task_list:
+    acum = datetime.datetime.now()
+    for t in sorted(task_list, key=_cheie_sortare_task):
         tid = int(t["id"])
         termen_str = formateaza_termen_complet(t.get("de_facut_pana_la"), t.get("ora_limita"))
         masina_str = f" • {t.get('masina')}" if t.get("masina") else ""
         stare_act = normalizeaza_stare_task_vizita(t.get("stare"))
         nota_init = str(t.get("note_vizita") or "")
+        overdue_lbl = " • **OVERDUE**" if _este_task_overdue(t, acum) else ""
 
         with st.container(border=True):
             st.markdown(
                 f"**{t.get('firma') or 'Fără firmă'}**{masina_str} • "
                 f"Data: `{str(t.get('data_vizita') or '')[:10]}` • "
-                f"Termen: **`{termen_str}`** • Stare curentă: **`{stare_act}`**"
+                f"Termen: **`{termen_str}`** • Stare: **`{stare_act}`**{overdue_lbl}"
             )
             nota_edit = st.text_area(
                 "Text complet notiță / task",
@@ -1221,24 +1314,28 @@ def render_revizuire_birou_taskuri(taskuri: list[dict]):
     with cf2:
         sel_stare = st.selectbox(
             "Stare",
-            options=["Active (fără Finalizat)", "Toate"] + OPTIUNI_STARE_TASK_VIZITA,
+            options=["Active (fără Finalizat)", "Overdue", "Toate"] + OPTIUNI_STARE_TASK_VIZITA,
             key="birou_filtru_stare",
         )
     with cf3:
         cautare = st.text_input("Caută în text / firmă / utilaj", placeholder="cuvânt cheie...", key="birou_cautare").strip().lower()
 
+    acum = datetime.datetime.now()
     filtrate = []
     for t in taskuri:
         fn = str(t.get("firma") or "").strip()
         mn = str(t.get("masina") or "").strip()
         nt = str(t.get("note_vizita") or "")
         st_t = normalizeaza_stare_task_vizita(t.get("stare"))
+        is_ov = _este_task_overdue(t, acum)
 
         if sel_firma != "Toate firmele" and fn != sel_firma:
             continue
         if sel_stare == "Active (fără Finalizat)" and st_t == "Finalizat":
             continue
-        if sel_stare not in ("Active (fără Finalizat)", "Toate") and st_t != sel_stare:
+        if sel_stare == "Overdue" and not is_ov:
+            continue
+        if sel_stare not in ("Active (fără Finalizat)", "Overdue", "Toate") and st_t != sel_stare:
             continue
         if cautare and cautare not in nt.lower() and cautare not in fn.lower() and cautare not in mn.lower():
             continue
@@ -1248,12 +1345,12 @@ def render_revizuire_birou_taskuri(taskuri: list[dict]):
         st.info("Nu există notițe pentru filtrele alese.")
         return
 
-    urg_b = [t for t in filtrate if t.get("stare") == "Urgent"]
-    norm_b = [t for t in filtrate if t.get("stare") not in ("Urgent", "Finalizat")]
+    urg_b = [t for t in filtrate if t.get("stare") == "Urgent" or _este_task_overdue(t, acum)]
+    norm_b = [t for t in filtrate if t not in urg_b and t.get("stare") != "Finalizat"]
     fin_b = [t for t in filtrate if t.get("stare") == "Finalizat"]
 
     if urg_b:
-        st.markdown("#### 🚨 Urgente")
+        st.markdown("#### 🟠 Urgente / Overdue")
         _randeaza_carduri_revizuire_birou(urg_b, "urg")
 
     if norm_b:
@@ -2068,7 +2165,7 @@ def render_de_facut():
     taskuri = _obtine_taskuri_cached()
     piese_rows = _colecteaza_piese_necesare(link_gdrive_global)
 
-    # 1. Prima vedere: Task-uri urgente, cereri operatori și introducere rapidă
+    # 1. Prima vedere: Toate task-urile ordonate, cereri operatori și introducere rapidă
     render_taskuri_urgente_si_operatori(taskuri)
     st.markdown("---")
     render_introducere_rapida(taskuri)
