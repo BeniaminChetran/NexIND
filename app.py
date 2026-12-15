@@ -414,6 +414,7 @@ MENIU_STRUCTURA = {
         "⚡ Reparații electronice": ("pages.reparatii_electronice", "render_reparatii_electronice"),
         "🛡️ Mentenanță preventivă": ("pages.mentenanta", "render_mentenanta"),
         "📊 Măsurători": ("pages.masuratori", "render_masuratori"),
+        "🧾 Audit Mașină": ("pages.audit_masina", "render_audit_masina"),
         "📋 Istoric": ("pages.istoric", "render_istoric"),
         "🔮 Predicții": ("pages.predictii", "render_predictii"),
     },
