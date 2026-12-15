@@ -686,46 +686,43 @@ def _randare_structura_ierarhica_masina(m: dict, firma_id: int):
 def _randare_parametri_echipament(m: dict, firma_id: int):
     mid = int(m["id"])
     key_prefix = f"param_{firma_id}_{mid}"
-    param_dict = m.get("parametri_tehnici_json") if isinstance(m.get("parametri_tehnici_json"), dict) else {}
+    param_dict = (
+        m.get("parametri_tehnici_json")
+        if isinstance(m.get("parametri_tehnici_json"), dict)
+        else {}
+    )
 
     with st.form(f"form_parametri_masina_{firma_id}_{mid}"):
-        p1, p2 = st.columns(2)
+        p1, p2 = st.columns([1.2, 1.8])
         with p1:
-            alim = st.text_input(
-                "Alimentare electrică (ex: 400V AC / 3-fazat / 50Hz)",
-                value=str(m.get("alimentare_electrica") or ""),
-                key=f"{key_prefix}_alim",
-            )
-            pres = st.text_input(
-                "Presiune lucru / pneumatică / hidraulică (ex: 6 bar / 160 bar)",
-                value=str(m.get("presiune_lucru") or ""),
-                key=f"{key_prefix}_pres",
-            )
             loc = st.text_input(
                 "Locație / Hală / Linie",
                 value=str(m.get("locatie_utilaj") or ""),
                 key=f"{key_prefix}_loc",
             )
         with p2:
-            fluide = st.text_input(
-                "Tipuri fluide / lubrifianți / uleiuri",
-                value=str(m.get("tipuri_fluide") or ""),
-                key=f"{key_prefix}_fluide",
-            )
             obs_teh = st.text_area(
                 "Observații tehnice generale",
                 value=str(m.get("observatii_tehnice") or ""),
-                height=105,
+                height=110,
                 key=f"{key_prefix}_obs",
             )
 
-        st.markdown("**Parametri suplimentari (perechi Denumire = Valoare, câte unul pe linie)**")
-        linii_init = "\n".join(f"{k} = {v}" for k, v in param_dict.items() if str(k).strip())
+        st.markdown("**Parametri personalizați (perechi Denumire = Valoare, câte unul pe linie)**")
+        linii_init = "\n".join(
+            f"{k} = {v}" for k, v in param_dict.items() if str(k).strip()
+        )
         linii_raw = st.text_area(
             "Parametri personalizați",
             value=linii_init,
-            placeholder="Ex:\nPutere instalată = 18.5 kW\nTurație maximă ax = 12000 rpm\nCapacitate rezervor = 120 L",
-            height=110,
+            placeholder=(
+                "Ex:\n"
+                "Alimentare = 400V AC / 3-fazat / 50Hz\n"
+                "Presiune lucru = 6 bar / 160 bar\n"
+                "Fluide = Ulei hidraulic HLP 46, Emulsie 6%\n"
+                "Putere instalată = 18.5 kW"
+            ),
+            height=220,
             key=f"{key_prefix}_extra",
         )
 
@@ -744,10 +741,10 @@ def _randare_parametri_echipament(m: dict, firma_id: int):
             try:
                 MasiniRepository.update_parametri_echipament(
                     mid,
-                    alimentare_electrica=alim,
-                    presiune_lucru=pres,
+                    alimentare_electrica="",
+                    presiune_lucru="",
                     locatie_utilaj=loc,
-                    tipuri_fluide=fluide,
+                    tipuri_fluide="",
                     observatii_tehnice=obs_teh,
                     parametri_tehnici=param_parsed,
                 )
@@ -756,7 +753,6 @@ def _randare_parametri_echipament(m: dict, firma_id: int):
                 st.rerun(scope="fragment")
             except Exception as exc:
                 st.error(f"❌ Eroare la salvarea parametrilor: {exc}")
-
 
 @st.fragment
 def _randare_documente_echipament(m: dict, firma_id: int):

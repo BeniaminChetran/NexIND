@@ -15,6 +15,7 @@ from repositories.firme_repository import FirmeRepository
 from repositories.masini_repository import MasiniRepository
 from repositories.masuratori_repository import MasuratoriRepository
 from utils.context_selectie import aplica_context_la_tab, seteaza_context_selectie
+from utils.modul_parametri_subansambluri import render_modul_inregistrare_parametri_subansambluri
 
 
 @dataclass(frozen=True)
@@ -519,6 +520,18 @@ def render_masuratori(cfg: ConfigMasuratori = CFG) -> None:
 
     seteaza_context_selectie(firma=sel_firma_nume, masina=sel_masina_nume)
     st.markdown("---")
+    
+    with st.expander(
+        "🧩 Parametri Subansambluri / Subsubansambluri (Același modul de înregistrare)",
+        expanded=False,
+    ):
+        render_modul_inregistrare_parametri_subansambluri(
+            context_locatie="Pagina Măsurători",
+            firma_id_preset=firma_id,
+            masina_id_preset=int(masina_obj["id"]),
+            key_prefix="mod_param_masuratori",
+            on_saved_callback=_invalideaza_cache_masuratori,
+        )
 
     @st.fragment
     def render_form_si_grafic(firma_id_val: int, masina_obj_val: dict[str, Any]) -> None:
