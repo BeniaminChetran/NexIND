@@ -1,6 +1,203 @@
+# ----------------------------------
+# -------pages/de_facut.py----------
+# ----------------------------------
+
+import datetime
+import inspect
+import json
+import time
+import pandas as pd
+import streamlit as st
+
+from config import db_cursor
+from pages.dashboard_notificari_operatori import render_notificari_sesizari_dashboard
+from repositories.firme_repository import FirmeRepository
+from repositories.masini_repository import MasiniRepository
+from repositories.necesar_piese_repository import (
+    OPTIUNI_PRIORITATE_PIESA,
+    OPTIUNI_STATUS_TEREN,
+    NecesarPieseRepository,
+    normalizeaza_prioritate_piesa,
+)
+from repositories.piese_repository import (
+    OPTIUNI_STARE_COMANDA,
+    PieseRepository,
+    _normalizeaza_stare_comanda,
+)
+from repositories.reparatii_repository import ReparatiiRepository
+from repositories.setari_repository import SetariRepository
+from repositories.taskuri_vizita_repository import (
+    OPTIUNI_STARE_TASK_VIZITA,
+    TaskuriVizitaRepository,
+    formateaza_termen_complet,
+    normalizeaza_stare_task_vizita,
+)
+
+_fragment = getattr(st, "fragment", None) or getattr(st, "experimental_fragment", None) or (lambda fn: fn)
+_RERUN_SUPPORTS_SCOPE = "scope" in inspect.signature(st.rerun).parameters
+
+OPTIUNI_DESTINATIE_BIROU = [
+    "Rămâne la Task-uri",
+    "Trimite la Piese / Comandă",
+    "Trimite la Ofertă Client",
+    "Trimite la Intervenție / Raport",
+]
+
+try:
+    from repositories.furnizori_repository import FurnizoriRepository
+
+    _HAS_FURNIZORI_REPO = True
+except Exception:
+    FurnizoriRepository = None
+    _HAS_FURNIZORI_REPO = False
+
+try:
+    from repositories.cereri_oferta_repository import (
+        OPTIUNI_STATUS_CERERE_OFERTA,
+        CereriOfertaRepository,
+        normalizeaza_status_cerere_oferta,
+    )
+
+    _HAS_CERERI_REPO = True
+except Exception:
+    OPTIUNI_STATUS_CERERE_OFERTA = [
+        "Trimis - aștept",
+        "Primită - de făcut către client",
+        "Ofertat la client",
+        "Închisă",
+    ]
+    CereriOfertaRepository = None
+    _HAS_CERERI_REPO = False
+
+    def normalizeaza_status_cerere_oferta(val):
+        s = str(val or "").strip()
+        return s if s in OPTIUNI_STATUS_CERERE_OFERTA else "Trimis - aștept"
+
+
 # ---------------------------------------------------------
-# SECȚIUNEA 3: TAB REVIZUIRE LA BIROU (LISTE CU MEMO COMPLET)
+# HELPERS & NORMALIZARE
 # ---------------------------------------------------------
+
+def _rerun_app(toast_msg: str | None = None) -> None:
+    if toast_msg:
+        st.session_state["df_toast_msg"] = toast_msg
+    if _RERUN_SUPPORTS_SCOPE:
+        st.rerun(scope="app")
+    else:
+        st.rerun()
+
+
+def _clear_fn(fn) -> None:
+    if fn is not None and hasattr(fn, "clear"):
+        try:
+            fn.clear()
+        except Exception:
+            pass
+
+
+def _to_float_safe(val, default: float = 0.0) -> float:
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return default
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).strip().replace(",", ".")
+    if not s:
+        return default
+    try:
+        return float(s)
+    except Exception:
+        return default
+
+
+def _to_int_or_none(val):
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return None
+    s = str(val).strip()
+    if not s or s.lower() == "nan":
+        return None
+    try:
+        return int(float(s))
+    except Exception:
+        return None
+
+
+def _norm_text(val) -> str:
+    return " ".join(str(val or "").strip().lower().split())
+
+
+def _extrage_furnizor_piesa(piesa_row: dict) -> str:
+    for k in ("furnizor", "nume_furnizor", "furnizor_principal", "supplier", "link_furnizor"):
+        val = str(piesa_row.get(k) or "").strip()
+        if val:
+            return val
+    return "Fără furnizor setat"
+
+
+def _extrage_piese_inlocuitoare(row_dict: dict) -> str:
+    for k in ("piese_inlocuitoare", "echivalente", "cod_echivalent", "piese_echivalente", "inlocuitor"):
+        val = str(row_dict.get(k) or "").strip()
+        if val:
+            return val
+    return "-"
+
+
+def _extrage_link_gdrive(piesa_row: dict, link_global: str = "") -> str:
+    if link_global and link_global.startswith(("http://", "https://")):
+        return link_global
+    for k in ("link_gdrive", "gdrive_url", "gdrive_link", "url_documentatie", "documentatie_url", "link_doc"):
+        val = str(piesa_row.get(k) or "").strip()
+        if val.startswith(("http://", "https://")):
+            return val
+    return ""
+
+
+def _parse_json_list(raw_val) -> list:
+    if not raw_val:
+        return []
+    if isinstance(raw_val, list):
+        return raw_val
+    if isinstance(raw_val, str):
+        try:
+            parsed = json.loads(raw_val)
+            return parsed if isinstance(parsed, list) else []
+        except Exception:
+            return []
+    return []
+
+
+def _parse_data_si_ora_limita(raw_data, raw_ora) -> datetime.datetime | None:
+    if raw_data is None:
+        return None
+    if isinstance(raw_data, datetime.datetime):
+        d_part = raw_data.date()
+    elif isinstance(raw_data, datetime.date):
+        d_part = raw_data
+    else:
+        s_d = str(raw_data).strip()[:10]
+        if not s_d:
+            return None
+        try:
+            d_part = datetime.date.fromisoformat(s_d)
+        except Exception:
+            return None
+
+    t_part = datetime.time(23, 59, 59)
+    if raw_ora is not None and str(raw_ora).strip():
+        if isinstance(raw_ora, datetime.time):
+            t_part = raw_ora
+        elif isinstance(raw_ora, datetime.datetime):
+            t_part = raw_ora.time()
+        else:
+            s_t = str(raw_ora).strip()[:8]
+            for fmt in ("%H:%M:%S", "%H:%M"):
+                try:
+                    t_part = datetime.datetime.strptime(s_t, fmt).time()
+                    break
+                except Exception:
+                    continue
+
+    return datetime.datetime.combine(d_part, t_part)
+
 
 def _extrage_data_limita_task(raw_data) -> datetime.date:
     limita_dt = _parse_data_si_ora_limita(raw_data, datetime.time(23, 59, 59))
@@ -25,223 +222,281 @@ def _extrage_ora_limita_task(raw_ora) -> datetime.time:
     return datetime.time(17, 0)
 
 
-def _aplica_rutare_birou(
-    task_row: dict,
-    destinatie: str,
-    stare_noua: str,
-    text_complet: str,
-    data_limita_noua: datetime.date | None = None,
-    ora_limita_noua: datetime.time | None = None,
-) -> None:
-    tid = int(task_row["id"])
-    firma_n = str(task_row.get("firma") or "").strip() or "Client general"
-    fid = _to_int_or_none(task_row.get("firma_id"))
-    masina_n = str(task_row.get("masina") or "").strip() or "-- Fără mașină (opțional) --"
-    mid = _to_int_or_none(task_row.get("masina_id"))
+def _este_task_overdue(task_row: dict, acum: datetime.datetime | None = None) -> bool:
+    stare_norm = normalizeaza_stare_task_vizita(task_row.get("stare"))
+    if stare_norm == "Finalizat":
+        return False
+    limita_dt = _parse_data_si_ora_limita(task_row.get("de_facut_pana_la"), task_row.get("ora_limita"))
+    if limita_dt is None:
+        return False
+    ref_dt = acum or datetime.datetime.now()
+    return ref_dt > limita_dt
 
-    termen_data_final = data_limita_noua or _extrage_data_limita_task(task_row.get("de_facut_pana_la"))
-    termen_ora_final = ora_limita_noua or _extrage_ora_limita_task(task_row.get("ora_limita"))
 
+def _cheie_sortare_task(task_row: dict):
+    stare_norm = normalizeaza_stare_task_vizita(task_row.get("stare"))
+    este_finalizat = 1 if stare_norm == "Finalizat" else 0
+    este_overdue = 0 if _este_task_overdue(task_row) else 1
+    este_urgent = 0 if stare_norm == "Urgent" else 1
+
+    limita_dt = _parse_data_si_ora_limita(task_row.get("de_facut_pana_la"), task_row.get("ora_limita"))
+    data_viz_dt = _parse_data_si_ora_limita(task_row.get("data_vizita"), datetime.time(23, 59, 59))
+    sort_dt = limita_dt or data_viz_dt or datetime.datetime.max
+
+    return (este_finalizat, este_overdue, este_urgent, sort_dt, _to_int_or_none(task_row.get("id")) or 0)
+
+
+# ---------------------------------------------------------
+# DATA ACCESS & REPOSITORY ADAPTERS
+# ---------------------------------------------------------
+
+class _DeFacutDataAdapter:
+    @staticmethod
+    def fetch_reparatii_electronice_recente(limit: int = 500) -> list[dict]:
+        try:
+            with db_cursor() as c:
+                c.execute(
+                    """
+                    SELECT id, firma_nume, masina_nume, piesa_subansamblu, componente_json
+                    FROM reparatii_electronice
+                    ORDER BY id DESC
+                    LIMIT %s
+                    """,
+                    (int(limit),),
+                )
+                return [dict(row) for row in (c.fetchall() or [])]
+        except Exception:
+            return []
+
+    @staticmethod
+    def update_stare_in_raport_json(tabela: str, record_id: int, den_piesa: str, stare_noua: str) -> bool:
+        if tabela not in ("reparatii", "reparatii_electronice"):
+            return False
+        camp_json = "piese_json" if tabela == "reparatii" else "componente_json"
+        den_target = _norm_text(den_piesa)
+        if not den_target:
+            return False
+
+        def _get_item_norm(it: dict) -> str:
+            return _norm_text(
+                it.get("Componenta / Cod / Parametri")
+                or it.get("Componenta")
+                or it.get("Piesa")
+                or it.get("piesa")
+                or it.get("denumire")
+            )
+
+        with db_cursor() as c:
+            c.execute(f"SELECT {camp_json} FROM {tabela} WHERE id = %s", (int(record_id),))
+            row = c.fetchone() or {}
+            if not isinstance(row, dict):
+                row = dict(row)
+            items = _parse_json_list(row.get(camp_json))
+            if not items:
+                return False
+
+            exact_matches = [it for it in items if isinstance(it, dict) and _get_item_norm(it) == den_target]
+            targets = exact_matches if exact_matches else [
+                it for it in items
+                if isinstance(it, dict) and (den_target in _get_item_norm(it) or _get_item_norm(it) in den_target)
+            ]
+            if not targets:
+                return False
+
+            for item in targets:
+                if tabela == "reparatii_electronice":
+                    item["Stare"] = stare_noua
+                else:
+                    item["Tip"] = stare_noua
+                item["stare_comandata"] = stare_noua
+
+            c.execute(
+                f"UPDATE {tabela} SET {camp_json} = %s WHERE id = %s",
+                (json.dumps(items, ensure_ascii=False), int(record_id)),
+            )
+        return True
+
+    @staticmethod
+    def fetch_linii_cereri_batch(cereri_ids: list[int]) -> dict[int, list[dict]]:
+        linii_by_cid: dict[int, list[dict]] = {int(cid): [] for cid in cereri_ids}
+        if not cereri_ids:
+            return linii_by_cid
+
+        if hasattr(CereriOfertaRepository, "get_linii_by_cereri_ids"):
+            try:
+                return CereriOfertaRepository.get_linii_by_cereri_ids(cereri_ids) or linii_by_cid
+            except Exception:
+                pass
+
+        try:
+            with db_cursor() as c:
+                c.execute(
+                    """
+                    SELECT *
+                    FROM cereri_oferta_linii
+                    WHERE cerere_id = ANY(%s)
+                    ORDER BY id ASC
+                    """,
+                    (cereri_ids,),
+                )
+                for r in (c.fetchall() or []):
+                    row_d = dict(r)
+                    cid_r = _to_int_or_none(row_d.get("cerere_id"))
+                    if cid_r in linii_by_cid:
+                        linii_by_cid[cid_r].append(row_d)
+                return linii_by_cid
+        except Exception:
+            for cid in cereri_ids:
+                try:
+                    linii_by_cid[cid] = CereriOfertaRepository.get_linii_by_cerere(cid) or []
+                except Exception:
+                    linii_by_cid[cid] = []
+            return linii_by_cid
+
+    @staticmethod
+    def insert_linie_cerere_rfq(cerere_id: int, linie: dict) -> None:
+        if hasattr(CereriOfertaRepository, "adauga_linie_cerere"):
+            CereriOfertaRepository.adauga_linie_cerere(int(cerere_id), linie)
+            return
+        if hasattr(CereriOfertaRepository, "insert_linie"):
+            CereriOfertaRepository.insert_linie(int(cerere_id), linie)
+            return
+
+        with db_cursor() as c:
+            c.execute(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_name = 'cereri_oferta_linii'
+                """
+            )
+            cols_db = {
+                (r["column_name"] if isinstance(r, dict) else r[0])
+                for r in (c.fetchall() or [])
+            }
+            if not cols_db:
+                return
+
+            valori = {
+                "cerere_id": int(cerere_id),
+                "piesa_id": linie.get("piesa_id"),
+                "furnizor_nume": str(linie.get("furnizor_nume") or "").strip(),
+                "denumire_piesa": str(linie.get("denumire_piesa") or "").strip(),
+                "cod_producator": str(linie.get("cod_producator") or "").strip(),
+                "piese_inlocuitoare": str(linie.get("piese_inlocuitoare") or "").strip(),
+                "cantitate": _to_float_safe(linie.get("cantitate"), 1.0),
+                "pret_unitar": _to_float_safe(linie.get("pret_unitar"), 0.0),
+                "moneda": str(linie.get("moneda") or "EUR").strip().upper(),
+                "termen_livrare_zile": str(linie.get("termen_livrare_zile") or "").strip(),
+                "selectat_pentru_client": bool(linie.get("selectat_pentru_client", False)),
+            }
+            cols_ins = [k for k in valori.keys() if k in cols_db]
+            placeholders = ", ".join(["%s"] * len(cols_ins))
+            c.execute(
+                f"INSERT INTO cereri_oferta_linii ({', '.join(cols_ins)}) VALUES ({placeholders})",
+                tuple(valori[k] for k in cols_ins),
+            )
+
+    @staticmethod
+    def fetch_memento_intretinere(zile: int) -> list[dict]:
+        if hasattr(MasiniRepository, "get_intretineri_scadente"):
+            try:
+                return MasiniRepository.get_intretineri_scadente(zile) or []
+            except Exception:
+                pass
+
+        try:
+            with db_cursor() as c:
+                c.execute(
+                    """
+                    SELECT
+                        m.id,
+                        COALESCE(NULLIF(TRIM(f.nume_firma), ''), 'Fără firmă') AS firma,
+                        m.denumire AS utilaj,
+                        CAST(m.data_intretinere AS DATE) AS data_scadenta,
+                        (CAST(m.data_intretinere AS DATE) - CURRENT_DATE) AS zile_ramase
+                    FROM masini m
+                    LEFT JOIN firme f ON f.id = m.firma_id
+                    WHERE COALESCE(m.fara_intretinere, FALSE) = FALSE
+                      AND m.data_intretinere IS NOT NULL
+                      AND CAST(m.data_intretinere AS DATE) <= (CURRENT_DATE + make_interval(days => %s))
+                    ORDER BY CAST(m.data_intretinere AS DATE) ASC, firma ASC, m.denumire ASC
+                    """,
+                    (zile,),
+                )
+                return [dict(r) for r in (c.fetchall() or [])]
+        except Exception:
+            with db_cursor() as c:
+                c.execute(
+                    """
+                    SELECT
+                        id,
+                        'Fără firmă' AS firma,
+                        denumire AS utilaj,
+                        CAST(data_intretinere AS DATE) AS data_scadenta,
+                        (CAST(data_intretinere AS DATE) - CURRENT_DATE) AS zile_ramase
+                    FROM masini
+                    WHERE COALESCE(fara_intretinere, FALSE) = FALSE
+                      AND data_intretinere IS NOT NULL
+                      AND CAST(data_intretinere AS DATE) <= (CURRENT_DATE + make_interval(days => %s))
+                    ORDER BY CAST(data_intretinere AS DATE) ASC, denumire ASC
+                    """,
+                    (zile,),
+                )
+                return [dict(r) for r in (c.fetchall() or [])]
+
+
+# ---------------------------------------------------------
+# CACHE QUERIES
+# ---------------------------------------------------------
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _obtine_link_gdrive_setari() -> str:
     try:
-        TaskuriVizitaRepository.update(
-            tid,
-            text_complet,
-            stare_noua,
-            de_facut_pana_la=termen_data_final,
-            ora_limita=termen_ora_final,
-        )
-    except TypeError:
-        TaskuriVizitaRepository.update(
-            tid,
-            text_complet,
-            stare_noua,
-            de_facut_pana_la=termen_data_final,
-        )
-
-    if destinatie == "Trimite la Piese / Comandă":
-        NecesarPieseRepository.noteaza_piesa_pe_teren(
-            firma_client=firma_n,
-            firma_id=fid,
-            denumire_piesa=text_complet[:120],
-            cantitate=1.0,
-            masina=masina_n,
-            cod_producator="",
-            prioritate_piesa="Urgent" if stare_noua == "Urgent" else "Normal",
-            status_comanda="De căutat",
-            observatii=text_complet,
-        )
-        _goleste_cache_piese_si_rfq()
-    elif destinatie == "Trimite la Ofertă Client" and _HAS_CERERI_REPO and CereriOfertaRepository is not None:
-        CereriOfertaRepository.creeaza_cerere(
-            firma_nume=firma_n,
-            firma_id=fid,
-            masina_nume=masina_n,
-            masina_id=mid,
-            termen_raspuns=datetime.date.today() + datetime.timedelta(days=2),
-            observatii=text_complet,
-            linii_piese=[
-                {
-                    "piesa_id": None,
-                    "denumire_piesa": text_complet[:120],
-                    "cod_producator": "",
-                    "piese_inlocuitoare": "",
-                    "cantitate": 1.0,
-                    "pret_unitar": 0.0,
-                    "moneda": "EUR",
-                    "termen_livrare_zile": "",
-                }
-            ],
-            furnizori_selectati=[],
-        )
-        _goleste_cache_piese_si_rfq()
-    elif destinatie == "Trimite la Intervenție / Raport":
-        st.session_state["nav_categorie_principala"] = "🛠️ 2. Execuție & Rapoarte"
-        st.session_state["nav_submeniu_activ"] = "📝 Intervenții"
-        st.session_state["interventie_prefill_firma"] = firma_n
-        st.session_state["interventie_prefill_masina"] = "" if masina_n.startswith("--") else masina_n
-        st.session_state["interventie_prefill_descriere"] = text_complet
-
-    _goleste_cache_taskuri()
+        setari = SetariRepository.get_setari() or {}
+    except Exception:
+        setari = {}
+    link = str(setari.get("locatie_documentatii_gdrive") or "").strip()
+    return link if link.startswith(("http://", "https://")) else ""
 
 
-def _randeaza_carduri_revizuire_birou(task_list: list[dict], prefix_grp: str):
-    acum = datetime.datetime.now()
-    for t in sorted(task_list, key=_cheie_sortare_task):
-        tid = int(t["id"])
-        termen_str = formateaza_termen_complet(t.get("de_facut_pana_la"), t.get("ora_limita"))
-        masina_str = f" • {t.get('masina')}" if t.get("masina") else ""
-        stare_act = normalizeaza_stare_task_vizita(t.get("stare"))
-        nota_init = str(t.get("note_vizita") or "")
-        overdue_lbl = " • **OVERDUE**" if _este_task_overdue(t, acum) else ""
-        data_init = _extrage_data_limita_task(t.get("de_facut_pana_la"))
-        ora_init = _extrage_ora_limita_task(t.get("ora_limita"))
-
-        with st.container(border=True):
-            st.markdown(
-                f"**{t.get('firma') or 'Fără firmă'}**{masina_str} • "
-                f"Data: `{str(t.get('data_vizita') or '')[:10]}` • "
-                f"Termen: **`{termen_str}`** • Stare: **`{stare_act}`**{overdue_lbl}"
-            )
-            nota_edit = st.text_area(
-                "Text complet notiță / task",
-                value=nota_init,
-                height=130,
-                key=f"birou_memo_{prefix_grp}_{tid}",
-            )
-
-            c_dt, c_hr, c_st, c_dest, c_save, c_del = st.columns(
-                [1.25, 1.05, 1.35, 1.65, 1.15, 0.7],
-                vertical_alignment="bottom",
-            )
-            with c_dt:
-                data_limita_noua = st.date_input(
-                    "Data termen",
-                    value=data_init,
-                    key=f"birou_data_{prefix_grp}_{tid}",
-                )
-            with c_hr:
-                ora_limita_noua = st.time_input(
-                    "Ora limită",
-                    value=ora_init,
-                    key=f"birou_ora_{prefix_grp}_{tid}",
-                )
-            with c_st:
-                idx_st = OPTIUNI_STARE_TASK_VIZITA.index(stare_act) if stare_act in OPTIUNI_STARE_TASK_VIZITA else 0
-                stare_noua = st.selectbox(
-                    "Stare nouă",
-                    options=OPTIUNI_STARE_TASK_VIZITA,
-                    index=idx_st,
-                    key=f"birou_stare_{prefix_grp}_{tid}",
-                )
-            with c_dest:
-                dest_noua = st.selectbox(
-                    "Trimite / Rutare",
-                    options=OPTIUNI_DESTINATIE_BIROU,
-                    key=f"birou_dest_{prefix_grp}_{tid}",
-                )
-            with c_save:
-                if st.button("💾 Aplică", key=f"birou_save_{prefix_grp}_{tid}", type="primary", use_container_width=True):
-                    text_final = str(nota_edit or "").strip()
-                    if not text_final:
-                        st.error("⚠️ Textul notiței nu poate fi gol.")
-                    else:
-                        _aplica_rutare_birou(
-                            t,
-                            dest_noua,
-                            stare_noua,
-                            text_final,
-                            data_limita_noua=data_limita_noua,
-                            ora_limita_noua=ora_limita_noua,
-                        )
-                        _rerun_app(f"✅ Actualizat #{tid} ({stare_noua} • {dest_noua}).")
-            with c_del:
-                if st.button("🗑️", key=f"birou_del_{prefix_grp}_{tid}", help="Șterge notița", use_container_width=True):
-                    TaskuriVizitaRepository.delete(tid)
-                    _goleste_cache_taskuri()
-                    _rerun_app("🗑️ Notiță ștearsă.")
+@st.cache_data(ttl=180, show_spinner=False)
+def _obtine_harta_firme_cached() -> tuple[list[str], dict[str, int]]:
+    firme_all = FirmeRepository.get_all() or []
+    nume_to_id: dict[str, int] = {}
+    for f in firme_all:
+        nume = str(f.get("nume_firma") or "").strip()
+        fid = _to_int_or_none(f.get("id"))
+        if nume and fid is not None:
+            nume_to_id[nume] = fid
+    return sorted(nume_to_id.keys()), nume_to_id
 
 
-def render_revizuire_birou_taskuri(taskuri: list[dict]):
-    st.subheader("📥 Revizuire la Birou — Notițe & Task-uri (Text Complet)")
-    st.caption("Vezi toată nota într-un câmp mare, îi ajustezi termenul și starea, și decizi unde o trimiți după întoarcerea de pe teren.")
+@st.cache_data(ttl=180, show_spinner=False)
+def _obtine_masini_cached() -> list[dict]:
+    return MasiniRepository.get_all() or []
 
-    if not taskuri:
-        st.info("Nu există notițe sau task-uri de revizuit.")
-        return
 
-    firme_disp = ["Toate firmele"] + sorted({
-        str(t.get("firma") or "").strip() for t in taskuri if str(t.get("firma") or "").strip()
-    })
-    cf1, cf2, cf3 = st.columns([1.4, 1.4, 1.6])
-    with cf1:
-        sel_firma = st.selectbox("Firmă", options=firme_disp, key="birou_filtru_firma")
-    with cf2:
-        sel_stare = st.selectbox(
-            "Stare",
-            options=["Active (fără Finalizat)", "Overdue", "Toate"] + OPTIUNI_STARE_TASK_VIZITA,
-            key="birou_filtru_stare",
-        )
-    with cf3:
-        cautare = st.text_input("Caută în text / firmă / utilaj", placeholder="cuvânt cheie...", key="birou_cautare").strip().lower()
+@st.cache_data(ttl=120, show_spinner=False)
+def _obtine_taskuri_cached() -> list[dict]:
+    return TaskuriVizitaRepository.get_all() or []
 
-    acum = datetime.datetime.now()
-    filtrate = []
-    for t in taskuri:
-        fn = str(t.get("firma") or "").strip()
-        mn = str(t.get("masina") or "").strip()
-        nt = str(t.get("note_vizita") or "")
-        st_t = normalizeaza_stare_task_vizita(t.get("stare"))
-        is_ov = _este_task_overdue(t, acum)
 
-        if sel_firma != "Toate firmele" and fn != sel_firma:
-            continue
-        if sel_stare == "Active (fără Finalizat)" and st_t == "Finalizat":
-            continue
-        if sel_stare == "Overdue" and not is_ov:
-            continue
-        if sel_stare not in ("Active (fără Finalizat)", "Overdue", "Toate") and st_t != sel_stare:
-            continue
-        if cautare and cautare not in nt.lower() and cautare not in fn.lower() and cautare not in mn.lower():
-            continue
-        filtrate.append(t)
+@st.cache_data(ttl=120, show_spinner=False)
+def _obtine_necesar_piese_cached() -> list[dict]:
+    return NecesarPieseRepository.get_all() or []
 
-    if not filtrate:
-        st.info("Nu există notițe pentru filtrele alese.")
-        return
 
-    urg_b = [t for t in filtrate if t.get("stare") == "Urgent" or _este_task_overdue(t, acum)]
-    norm_b = [t for t in filtrate if t not in urg_b and t.get("stare") != "Finalizat"]
-    fin_b = [t for t in filtrate if t.get("stare") == "Finalizat"]
-
-    if urg_b:
-        st.markdown("#### 🟠 Urgente / Overdue")
-        _randeaza_carduri_revizuire_birou(urg_b, "urg")
-
-    if norm_b:
-        st.markdown("#### 🟡 În lucru / Normale")
-        _randeaza_carduri_revizuire_birou(norm_b, "norm")
-
-    if fin_b:
-        with st.expander(f"✅ Finalizate ({len(fin_b)})", expanded=False):
-            _randeaza_carduri_revizuire_birou(fin_b, "fin")
-            
+@st.cache_data(ttl=300, show_spinner=False)
+def _obtine_furnizori_cunoscuti_cached() -> list[str]:
+    nume_set: set[str] = set()
+    if _HAS_FURNIZORI_REPO and FurnizoriRepository is not None:
+        try:
+            for fn in FurnizoriRepository.get_active_names():
+                if fn:
+                    nume_set.add(str(fn).strip())
+        except Exception:
+            pass
+    try:
+        for p in (PieseRepository.get_all() or []):
+            fn_p = _extrage_furnizor_piesa
