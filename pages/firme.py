@@ -165,6 +165,7 @@ def _render_sectiune_firme() -> None:
                         FirmeRepository.insert(payload)
                     elif hasattr(FirmeRepository, "upsert"):
                         FirmeRepository.upsert(payload)
+                    _construieste_df_firme.clear()
                     _seteaza_mesaj("success", f"✅ Firma **{nume_firma.strip()}** a fost salvată.")
                 except (ValueError, RuntimeError) as exc:
                     st.error(f"⚠️ {exc}")
@@ -207,6 +208,43 @@ def _render_sectiune_firme() -> None:
     )
     df_f = _construieste_df_firme(rows_tuple)
     st.dataframe(df_f, hide_index=True, width="stretch")
+
+    mapa_sterge_firme = {
+        f"#{_val_int(f.get('id'))} - {f.get('nume_firma')}": f
+        for f in firme_filtrate
+        if _val_int(f.get("id")) > 0
+    }
+    if mapa_sterge_firme:
+        with st.expander("🗑️ Șterge o Firmă", expanded=False):
+            st.caption(
+                "Atenție: șterge firma din nomenclator. Dacă firma are mașini sau alte înregistrări legate "
+                "în baza de date fără ștergere în cascadă, ștergerea poate eșua."
+            )
+            sel_firma_lbl = st.selectbox(
+                "Selectează firma de șters",
+                options=list(mapa_sterge_firme.keys()),
+                key="sel_sterge_firma_nomenclator",
+            )
+            confirma_stergere = st.checkbox(
+                "Confirm ștergerea firmei selectate",
+                value=False,
+                key="chk_confirma_stergere_firma",
+            )
+            if st.button("🗑️ Șterge Firmă", key="btn_sterge_firma_nomenclator"):
+                if not confirma_stergere:
+                    st.warning("⚠️ Bifează confirmarea înainte de ștergere.")
+                else:
+                    firma_obj = mapa_sterge_firme[sel_firma_lbl]
+                    fid = _val_int(firma_obj.get("id"))
+                    f_nume = str(firma_obj.get("nume_firma") or f"#{fid}")
+                    try:
+                        FirmeRepository.delete(fid)
+                        _construieste_df_firme.clear()
+                        st.session_state.pop("chk_confirma_stergere_firma", None)
+                        _seteaza_mesaj("warning", f"🗑️ Firma **{f_nume}** a fost ștearsă.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"⚠️ {exc}")
 
 
 @st.cache_data(ttl=120)
@@ -269,6 +307,7 @@ def _render_sectiune_furnizori() -> None:
             try:
                 nr_imp, errs = FurnizoriRepository.import_from_upload(up_furn)
                 if nr_imp:
+                    _construieste_df_furnizori.clear()
                     _seteaza_mesaj("success", f"✅ Importați/actualizați **{nr_imp}** furnizori.")
                 if errs:
                     st.warning("⚠️ Unele rânduri nu au putut fi importate:\n" + "\n".join(errs[:10]))
@@ -321,6 +360,7 @@ def _render_sectiune_furnizori() -> None:
                         "observatii": obs_furn.strip(),
                         "activ": bool(activ_furn),
                     })
+                    _construieste_df_furnizori.clear()
                     _seteaza_mesaj("success", f"✅ Furnizorul **{nume_furn.strip()}** a fost salvat.")
                 except Exception as exc:
                     st.error(f"⚠️ Nu s-a putut salva furnizorul: {exc}")
@@ -434,6 +474,7 @@ def _render_sectiune_furnizori() -> None:
                             "observatii": ed_obs,
                             "activ": bool(ed_activ),
                         })
+                        _construieste_df_furnizori.clear()
                         _seteaza_mesaj("success", "✅ Furnizorul a fost actualizat.")
                         st.rerun()
                     except Exception as exc:
@@ -442,6 +483,7 @@ def _render_sectiune_furnizori() -> None:
                 if b2.form_submit_button("🗑️ Șterge Furnizor"):
                     try:
                         FurnizoriRepository.delete(fn_id)
+                        _construieste_df_furnizori.clear()
                         _seteaza_mesaj("warning", "🗑️ Furnizorul a fost șters.")
                         st.rerun()
                     except Exception as exc:
