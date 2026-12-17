@@ -35,6 +35,8 @@ FORM_KEYS = {
     "text": "doc_form_text",
 }
 
+RESET_FLAG_KEY = "_doc_form_needs_reset"
+
 
 # =========================================================
 # 1. CACHING PENTRU CITIRI RAPIDE DIN BAZA DE DATE
@@ -82,7 +84,7 @@ def _invalideaza_cache_documentatie() -> None:
 
 
 # =========================================================
-# 2. GESTIONARE STARE FORMULAR FARA st.rerun()
+# 2. GESTIONARE STARE FORMULAR (RESET INAINTE DE WIDGET-URI)
 # =========================================================
 
 def _init_form_state() -> None:
@@ -105,15 +107,22 @@ def _init_form_state() -> None:
             st.session_state[k] = v
 
 
-def _reset_form_state() -> None:
-    st.session_state[FORM_KEYS["titlu"]] = ""
-    st.session_state[FORM_KEYS["tip_sistem"]] = ""
-    st.session_state[FORM_KEYS["pagini"]] = ""
-    st.session_state[FORM_KEYS["url"]] = ""
-    st.session_state[FORM_KEYS["drive_id"]] = ""
-    st.session_state[FORM_KEYS["cod_hmi"]] = ""
-    st.session_state[FORM_KEYS["cod_driver"]] = ""
-    st.session_state[FORM_KEYS["text"]] = ""
+def _aplica_reset_daca_este_programat() -> None:
+    """Execută resetarea cheilor de widget înainte ca widget-urile să fie instanțiate."""
+    if st.session_state.pop(RESET_FLAG_KEY, False):
+        st.session_state[FORM_KEYS["titlu"]] = ""
+        st.session_state[FORM_KEYS["tip_sistem"]] = ""
+        st.session_state[FORM_KEYS["pagini"]] = ""
+        st.session_state[FORM_KEYS["url"]] = ""
+        st.session_state[FORM_KEYS["drive_id"]] = ""
+        st.session_state[FORM_KEYS["cod_hmi"]] = ""
+        st.session_state[FORM_KEYS["cod_driver"]] = ""
+        st.session_state[FORM_KEYS["text"]] = ""
+
+
+def _programeaza_reset_form_state() -> None:
+    """Programează resetarea formularului pentru următoarea rulare, înainte de crearea widget-urilor."""
+    st.session_state[RESET_FLAG_KEY] = True
 
 
 def _cb_precompleteaza_din_drive() -> None:
@@ -177,6 +186,7 @@ def _cb_extrage_text_pdf() -> None:
 
 def render_documentatie_gdrive():
     _init_form_state()
+    _aplica_reset_daca_este_programat()
 
     st.markdown("### 📚 Index Documentație Tehnică (Cont Google Drive)")
     st.caption(
@@ -353,8 +363,9 @@ def render_documentatie_gdrive():
                         }
                     )
                     _invalideaza_cache_documentatie()
-                    _reset_form_state()
+                    _programeaza_reset_form_state()
                     st.success("✅ Înregistrarea a fost adăugată în indexul de documentație.")
+                    st.rerun()
                 except Exception as e:
                     st.error(f"Eroare la salvare: {e}")
 
