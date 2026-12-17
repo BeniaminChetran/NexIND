@@ -556,11 +556,10 @@ st.markdown("---")
 mod_path, func_name = submeniuri[submeniu_sel]
 try:
     if mod_path == "__local__":
-        render_deblocare()
+        handler = globals().get(func_name)
+        if not callable(handler):
+            raise AttributeError(f"Funcția locală '{func_name}' nu există în app.py.")
+        handler()
     else:
         handler = _incarca_handler_pagina(mod_path, func_name)
         handler()
-except Exception as exc:
-    st.error(f"❌ Eroare la încărcarea modulului **{submeniu_sel}**: `{exc}`")
-    with st.expander("Detalii tehnice (Traceback)"):
-        st.code(traceback.format_exc(), language="python")
