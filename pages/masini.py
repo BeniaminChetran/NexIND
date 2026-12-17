@@ -10,6 +10,10 @@ from repositories.audit_masina_repository import (
     AuditMasinaRepository,
     extrage_lista_linii_hash,
 )
+from repositories.autovehicule_repository import (
+    AutovehiculeRepository,
+    TARI_AUTO_FRECVENTE,
+)
 from repositories.firme_repository import FirmeRepository
 from repositories.masini_repository import (
     ALL_SISTEME_DEFAULT,
@@ -136,6 +140,7 @@ def _salveaza_masina_noua_cb(firma_id: int):
         st.session_state["masini_feedback"] = ("error", "⚠️ Completează denumirea mașinii.")
         return
 
+    este_auto = bool(st.session_state.get("masini_chk_auto_nou", False))
     este_fara = bool(st.session_state.get("masini_chk_fara_intretinere_nou", False))
     tip_int = st.session_state.get("nou_tip_int", FRECVENTA_IMPLICITA)
     interval_zile = int(st.session_state.get("nou_interval_zile", INTERVAL_IMPLICIT_ZILE) or 0)
@@ -154,15 +159,35 @@ def _salveaza_masina_noua_cb(firma_id: int):
     )
 
     try:
-        MasiniRepository.insert(payload)
+        inserat = MasiniRepository.insert(payload)
+        masina_noua_id = None
+        if isinstance(inserat, dict) and inserat.get("id") is not None:
+            masina_noua_id = int(inserat["id"])
+        else:
+            toate_f = MasiniRepository.get_by_firma(firma_id) or []
+            for item in toate_f:
+                if str(item.get("denumire") or "").strip() == denumire:
+                    masina_noua_id = int(item["id"])
+                    break
+
+        if este_auto and masina_noua_id is not None:
+            AutovehiculeRepository.salveaza_profil(
+                masina_id=masina_noua_id,
+                firma_id=firma_id,
+                este_auto=True,
+            )
+            AutovehiculeRepository.asigura_subansambluri_auto(firma_id, masina_noua_id)
+
         _invalideaza_cache_masini(firma_id)
-        st.session_state["masini_feedback"] = ("success", f"✅ Mașina **{denumire}** a fost adăugată.")
+        msg_extra = " (marcată **Auto** cu subansamblurile standard create)" if este_auto else ""
+        st.session_state["masini_feedback"] = ("success", f"✅ Mașina **{denumire}** a fost adăugată{msg_extra}.")
         st.session_state["nou_den"] = ""
         st.session_state["nou_tip_masina"] = ""
         st.session_state["nou_serie"] = ""
         st.session_state["nou_tip_int"] = FRECVENTA_IMPLICITA
         st.session_state["nou_interval_zile"] = INTERVAL_IMPLICIT_ZILE
         st.session_state["nou_data_int"] = date.today() + timedelta(days=INTERVAL_IMPLICIT_ZILE)
+        st.session_state["masini_chk_auto_nou"] = False
     except Exception as exc:
         st.session_state["masini_feedback"] = ("error", f"❌ Eroare la adăugare: {exc}")
 
@@ -232,7 +257,7 @@ def _afiseaza_feedback():
 
 
 def _randare_formular_adaugare(firma_id: int):
-    with st.expander("➕ Adaugă Mașină Nouă", expanded=False):
+    with st.expander("➕ Adaugă Mașină / Autovehicul Nou", expanded=False):
         st.session_state.setdefault("nou_den", "")
         st.session_state.setdefault("nou_tip_masina", "")
         st.session_state.setdefault("nou_serie", "")
@@ -240,18 +265,26 @@ def _randare_formular_adaugare(firma_id: int):
         st.session_state.setdefault("nou_interval_zile", INTERVAL_IMPLICIT_ZILE)
         st.session_state.setdefault("nou_data_int", date.today() + timedelta(days=INTERVAL_IMPLICIT_ZILE))
 
-        fara_intretinere_nou = st.checkbox(
-            "🚫 Fără întreținere (utilajul nu necesită mentenanță periodică)",
-            value=False,
-            key="masini_chk_fara_intretinere_nou",
-        )
+        col_b1, col_b2 = st.columns(2)
+        with col_b1:
+            este_auto_nou = st.checkbox(
+                "🚗 Auto (autovehicul — creează automat subansamblurile standard)",
+                value=False,
+                key="masini_chk_auto_nou",
+            )
+        with col_b2:
+            fara_intretinere_nou = st.checkbox(
+                "🚫 Fără întreținere (utilajul nu necesită mentenanță periodică)",
+                value=False,
+                key="masini_chk_fara_intretinere_nou",
+            )
 
         with st.form("form_adauga_masina_noua"):
             c1, c2 = st.columns(2)
             with c1:
-                st.text_input("Denumire Mașină / Utilaj *", key="nou_den")
+                st.text_input("Denumire Mașină / Autovehicul *", key="nou_den")
                 st.text_input("Producător / Model", key="nou_tip_masina")
-                st.text_input("Serie Fabricație", key="nou_serie")
+                st.text_input("Serie Fabricație / Nr. Înmatriculare / VIN", key="nou_serie")
             with c2:
                 st.selectbox(
                     "Frecvență / Tip Întreținere",
@@ -272,12 +305,235 @@ def _randare_formular_adaugare(firma_id: int):
                 else:
                     st.caption("ℹ️ Opțiunea **Fără întreținere** este activă — nu se setează dată de întreținere.")
 
+            if este_auto_nou:
+                st.caption("ℹ️ După salvare poți completa **ITP**, **Asigurări & Vignete pe țări** și **Km revizie** în secțiunea **🚗 Autovehicul**.")
+
             st.form_submit_button(
                 "💾 Salvează Mașina",
                 type="primary",
                 on_click=_salveaza_masina_noua_cb,
                 args=(firma_id,),
             )
+
+
+# ------------------------------------------------------------------
+# SECȚIUNEA AUTOVEHICUL: AUTO, REVIZII KM, ITP, ASIGURĂRI & VIGNETE
+# ------------------------------------------------------------------
+
+def _randare_bloc_lista_tara(
+    *,
+    titlu_sectiune: str,
+    prefix_key: str,
+    elemente: list[dict[str, str]],
+    placeholder_doc: str,
+) -> list[dict[str, str]]:
+    """Randează o listă editabilă/ștergibilă pe țări (Asigurări sau Vignete) și formular de adăugare."""
+    st.markdown(f"**{titlu_sectiune}**")
+    lista_actualizata: list[dict[str, str]] = []
+
+    if elemente:
+        for idx, item in enumerate(elemente):
+            tara_v = item.get("tara") or "-"
+            doc_v = item.get("document") or "-"
+            d_start = item.get("data_start") or "-"
+            d_exp = item.get("data_expirare") or "-"
+            obs_v = item.get("observatii") or ""
+
+            c_txt, c_del = st.columns([5.2, 0.8], vertical_alignment="center")
+            with c_txt:
+                extra_obs = f" • _{obs_v}_" if obs_v else ""
+                st.markdown(
+                    f"• 🌍 **{tara_v}** — `{doc_v}` | De la: `{d_start}` → Expiră: **`{d_exp}`**{extra_obs}"
+                )
+            with c_del:
+                sterge = st.checkbox("🗑️", key=f"{prefix_key}_del_{idx}", help="Bifează pentru a elimina la salvare")
+
+            if not sterge:
+                lista_actualizata.append(item)
+    else:
+        st.caption("Nicio înregistrare adăugată încă.")
+
+    with st.expander(f"➕ Adaugă {titlu_sectiune.lower()} (pe țară)", expanded=False):
+        a1, a2 = st.columns([1.4, 1.8])
+        with a1:
+            tara_sel = st.selectbox(
+                "Țara",
+                options=list(TARI_AUTO_FRECVENTE),
+                key=f"{prefix_key}_add_tara_sel",
+            )
+            tara_custom = ""
+            if tara_sel == "Altă țară":
+                tara_custom = st.text_input("Specifică țara *", key=f"{prefix_key}_add_tara_custom")
+        with a2:
+            doc_txt = st.text_input(
+                "Tip / Serie / Nr. document",
+                placeholder=placeholder_doc,
+                key=f"{prefix_key}_add_doc",
+            )
+
+        a3, a4, a5 = st.columns([1.2, 1.2, 1.8])
+        with a3:
+            are_start = st.checkbox("Setează data efectuării/început", value=True, key=f"{prefix_key}_add_has_start")
+            d_start_val = st.date_input("Data efectuării / început", value=date.today(), key=f"{prefix_key}_add_start") if are_start else None
+        with a4:
+            are_exp = st.checkbox("Setează data expirării", value=True, key=f"{prefix_key}_add_has_exp")
+            d_exp_val = st.date_input("Data expirării", value=date.today() + timedelta(days=365), key=f"{prefix_key}_add_exp") if are_exp else None
+        with a5:
+            obs_txt = st.text_input("Observații", placeholder="ex: rovinietă, e-vigneta, poliță", key=f"{prefix_key}_add_obs")
+
+        if st.button(f"➕ Adaugă în listă ({titlu_sectiune})", key=f"{prefix_key}_btn_add_item"):
+            tara_final = (tara_custom if tara_sel == "Altă țară" else tara_sel).strip()
+            if not tara_final:
+                st.warning("⚠️ Completează țara.")
+            else:
+                lista_actualizata.append({
+                    "tara": tara_final,
+                    "document": (doc_txt or "").strip(),
+                    "data_start": d_start_val.isoformat() if isinstance(d_start_val, date) else "",
+                    "data_expirare": d_exp_val.isoformat() if isinstance(d_exp_val, date) else "",
+                    "observatii": (obs_txt or "").strip(),
+                })
+                st.success(f"✅ Adăugat pentru **{tara_final}** (apasă *Salvează profilul Auto* pentru a persista).")
+
+    return lista_actualizata
+
+
+@st.fragment
+def _randare_sectiune_autovehicul(m: dict, firma_id: int):
+    mid = int(m["id"])
+    profil = AutovehiculeRepository.get_profil(mid, firma_id)
+    key_pref = f"auto_{firma_id}_{mid}"
+
+    este_auto_val = st.checkbox(
+        "🚗 **Auto** (acest utilaj este autovehicul)",
+        value=bool(profil.get("este_auto")),
+        key=f"{key_pref}_este_auto",
+    )
+
+    if este_auto_val:
+        if st.button(
+            "🧩 Populează / Verifică Subansamblurile Standard Auto",
+            key=f"{key_pref}_btn_pop_sub",
+        ):
+            nr_noi = AutovehiculeRepository.asigura_subansambluri_auto(firma_id, mid)
+            st.success(
+                f"✅ Subansamblurile autovehiculului sunt pregătite ({nr_noi} subansambluri noi adăugate)."
+            )
+            st.rerun(scope="fragment")
+
+    st.markdown("---")
+    st.markdown("**📏 Kilometri parcurși & Revizii (km)**")
+    k1, k2, k3 = st.columns(3)
+    with k1:
+        km_cur_in = st.number_input(
+            "Odometru curent (km)",
+            min_value=0,
+            value=int(profil["km_curent"]) if profil.get("km_curent") is not None else 0,
+            step=500,
+            key=f"{key_pref}_km_curent",
+        )
+    with k2:
+        km_ult_in = st.number_input(
+            "Km la ultima revizie",
+            min_value=0,
+            value=int(profil["km_ultima_revizie"]) if profil.get("km_ultima_revizie") is not None else 0,
+            step=500,
+            key=f"{key_pref}_km_ultima_rev",
+        )
+    with k3:
+        int_km_in = st.number_input(
+            "Interval revizie între km",
+            min_value=1000,
+            value=int(profil.get("interval_revizie_km") or 15000),
+            step=1000,
+            key=f"{key_pref}_int_km",
+        )
+
+    km_parcursi_cicl = max(0, int(km_cur_in) - int(km_ult_in))
+    km_ramasi = int(int_km_in) - km_parcursi_cicl
+    st.caption(
+        f"Parcurs de la ultima revizie: **`{km_parcursi_cicl:,}` km** | "
+        f"Rămas până la revizie: **`{km_ramasi:,}` km**".replace(",", ".")
+    )
+
+    if st.button("⏱️ Adaugă / Înregistrează parametru «Km parcurși» în structură", key=f"{key_pref}_btn_add_km_param"):
+        AutovehiculeRepository.asigura_parametru_km_revizie(
+            firma_id=firma_id,
+            masina_id=mid,
+            km_curent=int(km_cur_in),
+            km_ultima_revizie=int(km_ult_in),
+            interval_revizie_km=int(int_km_in),
+        )
+        st.success("✅ Parametrul de kilometri între revizii a fost adăugat în structura autovehiculului.")
+        st.rerun(scope="fragment")
+
+    st.markdown("---")
+    st.markdown("**🔍 ITP (Inspecție Tehnică Periodică)**")
+    itp1, itp2, itp3, itp4 = st.columns([0.8, 1.6, 0.8, 1.6], vertical_alignment="center")
+    with itp1:
+        has_itp_data = st.checkbox(
+            "Data ITP",
+            value=_are_valoare_data(profil.get("data_itp")),
+            key=f"{key_pref}_has_itp_d",
+        )
+    with itp2:
+        data_itp_val = st.date_input(
+            "Data efectuării ITP",
+            value=_parse_date_sigur(profil.get("data_itp"), date.today()),
+            disabled=not has_itp_data,
+            key=f"{key_pref}_data_itp",
+        )
+    with itp3:
+        has_itp_exp = st.checkbox(
+            "Expiră",
+            value=_are_valoare_data(profil.get("expira_itp")),
+            key=f"{key_pref}_has_itp_e",
+        )
+    with itp4:
+        expira_itp_val = st.date_input(
+            "Data expirării ITP",
+            value=_parse_date_sigur(profil.get("expira_itp"), date.today() + timedelta(days=365)),
+            disabled=not has_itp_exp,
+            key=f"{key_pref}_expira_itp",
+        )
+
+    st.markdown("---")
+    asigurari_curente = _randare_bloc_lista_tara(
+        titlu_sectiune="Asigurări (RCA / CASCO / CMR pe țări)",
+        prefix_key=f"{key_pref}_asig",
+        elemente=list(profil.get("asigurari") or []),
+        placeholder_doc="ex: RCA / CASCO / Serie poliță",
+    )
+
+    st.markdown("---")
+    vignete_curente = _randare_bloc_lista_tara(
+        titlu_sectiune="Vignete / Roviniete / Taxe drum (pe țări)",
+        prefix_key=f"{key_pref}_vig",
+        elemente=list(profil.get("vignete") or []),
+        placeholder_doc="ex: Rovinietă RO / E-vigneta HU / BG",
+    )
+
+    st.markdown("---")
+    if st.button("💾 Salvează Profilul Auto (ITP, Asigurări, Vignete & Km)", type="primary", key=f"{key_pref}_save_all"):
+        try:
+            AutovehiculeRepository.salveaza_profil(
+                masina_id=mid,
+                firma_id=firma_id,
+                este_auto=este_auto_val,
+                data_itp=data_itp_val if has_itp_data else None,
+                expira_itp=expira_itp_val if has_itp_exp else None,
+                km_curent=int(km_cur_in),
+                km_ultima_revizie=int(km_ult_in),
+                interval_revizie_km=int(int_km_in),
+                asigurari=asigurari_curente,
+                vignete=vignete_curente,
+            )
+            if este_auto_val:
+                AutovehiculeRepository.asigura_subansambluri_auto(firma_id, mid)
+            st.success("✅ Profilul autovehiculului a fost salvat.")
+            st.rerun(scope="fragment")
+        except Exception as exc:
+            st.error(f"❌ Eroare la salvarea profilului auto: {exc}")
 
 
 # ------------------------------------------------------------------
@@ -492,12 +748,12 @@ def _randare_bloc_piese_si_parametri_nod(
             with pa1:
                 den_param = st.text_input(
                     "Denumire parametru *",
-                    placeholder="ex: Ore funcționare pompă / Concentrație emulsie / Temperatură lagăr",
+                    placeholder="ex: Km parcurși / Ore funcționare / Concentrație emulsie",
                 )
             with pa2:
                 tip_param = st.selectbox("Tip parametru", options=list(TIPURI_PARAMETRU_SUBANSAMBLU))
             with pa3:
-                um_param = st.text_input("UM", placeholder="ore, °C, bar, %")
+                um_param = st.text_input("UM", placeholder="km, ore, °C, bar")
 
             pa4, pa5, pa6, pa7 = st.columns([1.8, 0.9, 0.9, 1.2])
             with pa4:
@@ -505,13 +761,13 @@ def _randare_bloc_piese_si_parametri_nod(
             with pa5:
                 prag_min_txt = st.text_input("Prag minim", placeholder="ex: 6")
             with pa6:
-                prag_max_txt = st.text_input("Prag maxim", placeholder="ex: 8 sau 2000")
+                prag_max_txt = st.text_input("Prag maxim", placeholder="ex: 15000")
             with pa7:
                 val_ref_txt = st.text_input("Valoare ref. (text)", placeholder="ex: OK / Curat")
 
             pa8, pa9, pa10, pa11 = st.columns([1.1, 1.1, 1.1, 1.3])
             with pa8:
-                val_cur_txt = st.text_input("Valoare curentă (număr)", placeholder="ex: 4.5")
+                val_cur_txt = st.text_input("Valoare curentă (număr)", placeholder="ex: 8500")
             with pa9:
                 int_zile_p = st.number_input("Interval periodic (zile)", min_value=0, value=0, step=15)
             with pa10:
@@ -521,7 +777,7 @@ def _randare_bloc_piese_si_parametri_nod(
 
             sarcina_prev = st.text_input(
                 "Sarcină mentenanță preventivă declanșată *",
-                placeholder="ex: Înlocuire emulsie răcire și curățare bazin / Schimb rulmenți ax",
+                placeholder="ex: Revizie / Schimb ulei și filtre",
             )
 
             if st.form_submit_button("💾 Adaugă Parametrul", type="primary"):
@@ -565,7 +821,7 @@ def _randare_structura_ierarhica_masina(m: dict, firma_id: int):
         with st.form(f"form_add_sub_principal_{firma_id}_{mid}", clear_on_submit=True):
             s1, s2, s3 = st.columns([2.0, 1.2, 2.0])
             with s1:
-                den_sub = st.text_input("Denumire Subansamblu *", placeholder="ex: Sistem de răcire / Ax principal / Grup hidraulic")
+                den_sub = st.text_input("Denumire Subansamblu *", placeholder="ex: Sistem de răcire / Motor / Frâne")
             with s2:
                 cod_sub = st.text_input("Cod intern / poziție", placeholder="ex: SUB-01")
             with s3:
@@ -623,7 +879,7 @@ def _randare_structura_ierarhica_masina(m: dict, firma_id: int):
                 with st.form(f"form_add_subsub_{sub_id}", clear_on_submit=True):
                     ss1, ss2, ss3 = st.columns([2.0, 1.2, 2.0])
                     with ss1:
-                        den_ss = st.text_input("Denumire Subsubansamblu *", placeholder="ex: Electropompă recirculare / Bazin emulsie")
+                        den_ss = st.text_input("Denumire Subsubansamblu *", placeholder="ex: Filtru ulei / Discuri față")
                     with ss2:
                         cod_ss = st.text_input("Cod intern", placeholder="ex: SUB-01.1")
                     with ss3:
@@ -932,6 +1188,10 @@ def _randare_detalii_utilaj(m: dict, firma_id: int):
     key_prefix = f"m_{firma_id}_{mid}"
     este_fara = bool(m.get("fara_intretinere", False))
     denumire_curenta = str(m.get("denumire") or "")
+    profil_auto = AutovehiculeRepository.get_profil(mid, firma_id)
+
+    with st.expander("🚗 Autovehicul (Auto), Km Revizie, ITP, Asigurări & Vignete", expanded=bool(profil_auto.get("este_auto"))):
+        _randare_sectiune_autovehicul(m, firma_id)
 
     with st.expander("✏️ Date Generale & Mentenanță Periodic Utilaj", expanded=False):
         fara_int_edit = st.checkbox(
@@ -1039,10 +1299,12 @@ def _randare_lista_utilaje(firma_id: int, sel_firma: str):
     for m in masini_firma:
         mid = int(m["id"])
         este_fara = bool(m.get("fara_intretinere", False))
+        profil_auto = AutovehiculeRepository.get_profil(mid, firma_id)
+        auto_badge = "🚗 Auto • " if profil_auto.get("este_auto") else ""
         eticheta_int = "🚫 Fără întreținere" if este_fara else f"📅 Următoarea: {m.get('data_intretinere') or '-'}"
         este_deschis = masina_activa_id == mid
 
-        with st.expander(f"⚙️ {m.get('denumire')} ({eticheta_int})", expanded=este_deschis):
+        with st.expander(f"⚙️ {auto_badge}{m.get('denumire')} ({eticheta_int})", expanded=este_deschis):
             if st.button(
                 "🔼 Închide detaliile" if este_deschis else "✏️ Deschide structură, parametri & detalii",
                 key=f"btn_toggle_{firma_id}_{mid}",
