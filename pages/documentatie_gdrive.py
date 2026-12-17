@@ -190,7 +190,7 @@ def render_documentatie_gdrive():
 
     st.markdown("### 📚 Index Documentație Tehnică (Cont Google Drive)")
     st.caption(
-        "Indexează secțiuni de manuale ([ERR], [SCH], [PRM], [TST], [MEC], [SOL]), intervale de pagini, "
+        "Indexează secțiuni de manuale ([ERR], [SCH], [PRM], [PRG], [TST], [MEC], [SOL]), intervale de pagini, "
         "coduri de eroare HMI / Driver-VFD și notițe (inclusiv pentru poze și PDF-uri scanate)."
     )
 
@@ -562,6 +562,7 @@ Această pagină este **indexul tău rapid** pentru manualele, schemele, paramet
 * **`[ERR]`** — alarme, coduri de eroare și diagnoză defecte.
 * **`[SCH]`** — scheme electrice, conexiuni, pinout și trasee de semnal/putere.
 * **`[PRM]`** — parametri CNC, PLC, servo-driver sau variator (VFD).
+* **`[PRG]`** — programare (cod G/M, rutine/programe PLC, macro-uri, secvențe de lucru).
 * **`[TST]`** — proceduri de test, verificări, măsurători și reglaje.
 * **`[MEC]`** — componente mecanice, axe, rulmenți, cuplaje, frâne, gresare.
 * **`[SOL]`** — soluții verificate, remedieri aplicate și piese înlocuite.

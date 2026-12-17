@@ -458,6 +458,3 @@ def render_firme() -> None:
         _render_sectiune_firme()
     with tab_furnizori:
         _render_sectiune_furnizori()
-```[cite: 13, 14]
-
-Dacă în **Setări** cheia are alt nume decât `adaos_comercial_implicit` (de ex. `adaos_implicit`), spune-mi numele exact al cheii din `SetariRepository` și îl legăm direct.
