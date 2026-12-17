@@ -99,6 +99,80 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
 }
 
+# Clasificare operațiuni pe praguri (Zilnică / Lunară / Ore de funcționare)
+PRAGURI_OPERATIUNI_IMPLICITE: list[dict[str, Any]] = [
+    {
+        "id_prag": "zilnic_pornire",
+        "categorie_prag": "Zilnică",
+        "eticheta_prag": "Zilnică / La pornire",
+        "prag_ore": None,
+        "interval_zile": 1,
+        "operatiune": "Verificare nivel ulei hidraulic (~5 cm sub ax), lipsă scurgeri vizibile și zgomot pompă",
+        "parametru": "Nivel & zgomot pompă",
+        "valoare": "~5 cm sub ax",
+        "um": "cm / stare",
+        "piese": "",
+        "consumabile": "Ulei hidraulic ISO VG 46–68 (completare dacă e cazul)",
+        "documentatie": "Fișă Mentenanță Preventivă",
+    },
+    {
+        "id_prag": "zilnic_ghidaje",
+        "categorie_prag": "Zilnică",
+        "eticheta_prag": "Zilnică / La pornire",
+        "prag_ore": None,
+        "interval_zile": 1,
+        "operatiune": "Ungere ghidaje prismatice / bacuri ghidare, verificare înălțime scule și testare comenzi/limitatoare",
+        "parametru": "Ungere & siguranță",
+        "valoare": "OK",
+        "um": "verificare",
+        "piese": "",
+        "consumabile": "Vaselină / lubrifiant ghidaje",
+        "documentatie": "Fișă Mentenanță Preventivă",
+    },
+    {
+        "id_prag": "lunar_verificari",
+        "categorie_prag": "Lunară",
+        "eticheta_prag": "Lunară (la 30 zile)",
+        "prag_ore": None,
+        "interval_zile": 30,
+        "operatiune": "Verificare etanșări (pachet manșete rep. 10 / Nutring rep. 9), manometre PM1–PM6, acumulator și supape",
+        "parametru": "Presiune & etanșeitate",
+        "valoare": "până la 300 bar",
+        "um": "bar",
+        "piese": "Pachet manșete rep. 10 / Garnitură Nutring rep. 9",
+        "consumabile": "",
+        "documentatie": "Fișă Mentenanță & Reparații",
+    },
+    {
+        "id_prag": "ore_2000_ulei",
+        "categorie_prag": "Ore funcționare",
+        "eticheta_prag": "La 2.000 ore de funcționare",
+        "prag_ore": 2000.0,
+        "interval_zile": 0,
+        "operatiune": "Prima înlocuire completă a uleiului hidraulic și spălarea temeinică a rezervorului",
+        "parametru": "Ore funcționare ulei",
+        "valoare": "2000",
+        "um": "ore",
+        "piese": "",
+        "consumabile": "Ulei hidraulic ~6–10 °E @ 50°C (ISO VG 46–68) + agent spălare rezervor",
+        "documentatie": "Fișă Mentenanță Preventivă (2.000 h)",
+    },
+    {
+        "id_prag": "ore_5000_ulei_sita",
+        "categorie_prag": "Ore funcționare",
+        "eticheta_prag": "La 5.000 ore de funcționare",
+        "prag_ore": 5000.0,
+        "interval_zile": 0,
+        "operatiune": "Schimb ulei hidraulic, spălare rezervor și curățare sită aspirație (Saugsieb) cu petrol și perie (fără scame)",
+        "parametru": "Ore funcționare ulei & sită",
+        "valoare": "5000",
+        "um": "ore",
+        "piese": "Sită aspirație (Saugsieb) / racord etanșare",
+        "consumabile": "Ulei hidraulic ISO VG 46–68 + petrol curat",
+        "documentatie": "Fișă Mentenanță Preventivă (5.000 h)",
+    },
+]
+
 
 def _get_config(setari: dict | None = None) -> dict[str, Any]:
     """Imbina configuratia implicita cu eventualele suprascrieri din setarile din DB."""
@@ -144,6 +218,21 @@ def _parse_json_list(raw: Any) -> list[dict]:
     return []
 
 
+def _parse_numar_ore(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    s = str(raw).strip().replace(",", ".")
+    if not s:
+        return None
+    m = re.search(r"-?\d+(?:\.\d+)?", s)
+    if not m:
+        return None
+    try:
+        return float(m.group(0))
+    except ValueError:
+        return None
+
+
 @st.cache_data(ttl=DEFAULT_CONFIG["cache_ttl_secunde"], show_spinner=False)
 def _get_setari_cached() -> dict:
     return dict(SetariRepository.get_setari() or {})
@@ -162,6 +251,38 @@ def _get_masini_by_firma_cached(firma_id: int) -> list[dict]:
 @st.cache_data(ttl=DEFAULT_CONFIG["cache_ttl_secunde"], show_spinner=False)
 def _get_catalog_operatiuni_cached() -> list[dict]:
     return [dict(item) for item in (incarca_catalog_operatiuni_db() or [])]
+
+
+@st.cache_data(ttl=DEFAULT_CONFIG["cache_ttl_secunde"], show_spinner=False)
+def _get_parametri_subansambluri_masina_cached(masina_id: int) -> list[dict]:
+    try:
+        with db_cursor() as c:
+            c.execute(
+                """
+                SELECT
+                    p.id,
+                    p.subansamblu_id,
+                    COALESCE(s.denumire, '') AS subansamblu_nume,
+                    p.denumire_parametru,
+                    p.tip_parametru,
+                    p.unitate_masura,
+                    p.operator_prag,
+                    p.prag_min,
+                    p.prag_max,
+                    p.valoare_referinta_text,
+                    p.valoare_curenta,
+                    p.interval_zile,
+                    p.sarcina_preventiva
+                FROM masini_subansamblu_parametri p
+                LEFT JOIN masini_subansambluri s ON s.id = p.subansamblu_id
+                WHERE p.masina_id = %s
+                ORDER BY p.id ASC
+                """,
+                (int(masina_id),),
+            )
+            return [dict(r) for r in (c.fetchall() or [])]
+    except Exception:
+        return []
 
 
 @st.cache_data(ttl=DEFAULT_CONFIG["cache_ttl_secunde"], show_spinner=False)
@@ -191,6 +312,140 @@ def _invalideaza_cache_catalog() -> None:
     _get_catalog_operatiuni_cached.clear()
 
 
+# ==============================================================================
+# CLASIFICARE OPERATIUNI PE PRAGURI (ZILNICA / LUNARA / ORE FUNCTIONARE)
+# ==============================================================================
+
+def _construieste_lista_praguri_masina(masina_obj: dict, ore_curente: float | None) -> list[dict[str, Any]]:
+    """
+    Combina regulile implicite pe praguri (Zilnica / Lunara / Ore functionare)
+    cu parametrii configurati pe subansamblurile masinii in DB.
+    """
+    rezultat: list[dict[str, Any]] = []
+    for item in PRAGURI_OPERATIUNI_IMPLICITE:
+        cat = item["categorie_prag"]
+        prag_ore = item.get("prag_ore")
+        interval_zile = int(item.get("interval_zile") or 0)
+
+        stare_prag = "Standard"
+        detaliu_prag = item["eticheta_prag"]
+
+        if cat == "Ore funcționare" and prag_ore is not None:
+            detaliu_prag = f"Prag {prag_ore:g} ore"
+            if ore_curente is not None:
+                if ore_curente >= prag_ore:
+                    stare_prag = "DEPĂȘIT / ACTIV"
+                elif ore_curente >= prag_ore * 0.9:
+                    stare_prag = "Aproape de prag"
+                else:
+                    stare_prag = "Sub prag"
+        elif cat == "Zilnică":
+            stare_prag = "Activ (zilnic / pornire)"
+            detaliu_prag = "La fiecare pornire / zilnic"
+        elif cat == "Lunară":
+            stare_prag = "Periodic (lunar / ~30 zile)"
+            detaliu_prag = f"La {interval_zile or 30} zile"
+
+        rezultat.append(
+            {
+                **item,
+                "stare_prag": stare_prag,
+                "detaliu_prag": detaliu_prag,
+                "sursa": "Grilă praguri",
+            }
+        )
+
+    mid = int(masina_obj.get("id") or 0)
+    for prm in _get_parametri_subansambluri_masina_cached(mid):
+        den_prm = str(prm.get("denumire_parametru") or "").strip()
+        sarcina = str(prm.get("sarcina_preventiva") or "").strip()
+        if not den_prm and not sarcina:
+            continue
+
+        um = str(prm.get("unitate_masura") or "").strip().lower()
+        tip_prm = str(prm.get("tip_parametru") or "").strip().lower()
+        int_zile = int(prm.get("interval_zile") or 0)
+        prag_max = prm.get("prag_max")
+        val_cur = prm.get("valoare_curenta")
+
+        este_ore = "or" in um or "or" in den_prm.lower() or "contor" in tip_prm
+        if este_ore:
+            cat = "Ore funcționare"
+            prag_val = _parse_numar_ore(prag_max)
+            val_num = ore_curente if ore_curente is not None else _parse_numar_ore(val_cur)
+            if prag_val is not None:
+                detaliu = f"Prag {prag_val:g} {prm.get('unitate_masura') or 'ore'}"
+                if val_num is not None and val_num >= prag_val:
+                    stare = "DEPĂȘIT / ACTIV"
+                elif val_num is not None and val_num >= prag_val * 0.9:
+                    stare = "Aproape de prag"
+                else:
+                    stare = "Sub prag"
+            else:
+                detaliu = str(prm.get("valoare_referinta_text") or "Prag ore")
+                stare = "Configurat"
+        elif int_zile > 0 and int_zile <= 1:
+            cat = "Zilnică"
+            detaliu = f"La {int_zile} zi"
+            stare = "Activ (zilnic)"
+        else:
+            cat = "Lunară"
+            detaliu = f"La {int_zile} zile" if int_zile > 0 else (str(prm.get("valoare_referinta_text") or "Periodic"))
+            stare = "Periodic"
+
+        sub_nume = str(prm.get("subansamblu_nume") or "").strip()
+        op_txt = sarcina if sarcina else f"Verificare {den_prm}"
+        if sub_nume:
+            op_txt = f"[{sub_nume}] {op_txt}"
+
+        rezultat.append(
+            {
+                "id_prag": f"db_prm_{prm.get('id')}",
+                "categorie_prag": cat,
+                "eticheta_prag": detaliu,
+                "detaliu_prag": detaliu,
+                "stare_prag": stare,
+                "prag_ore": _parse_numar_ore(prag_max) if este_ore else None,
+                "interval_zile": int_zile,
+                "operatiune": op_txt,
+                "parametru": den_prm,
+                "valoare": str(prag_max if prag_max is not None else (prm.get("valoare_referinta_text") or "")),
+                "um": str(prm.get("unitate_masura") or ""),
+                "piese": "",
+                "consumabile": "",
+                "documentatie": "Parametru subansamblu",
+                "sursa": "Subansamblu DB",
+            }
+        )
+
+    return rezultat
+
+
+def _adauga_item_prag_in_rows(rows_key: str, item: dict[str, Any]) -> None:
+    lista = list(st.session_state.get(rows_key) or [])
+    lista.append(
+        {
+            "Ordine": len(lista) + 1,
+            "Operațiune / Verificare": str(item.get("operatiune") or "").strip(),
+            "Denumire parametru": str(item.get("parametru") or "").strip(),
+            "Valoare": str(item.get("valoare") or "").strip(),
+            "UM": str(item.get("um") or "").strip(),
+            "Piese necesare": str(item.get("piese") or "").strip(),
+            "Materiale consumabile": str(item.get("consumabile") or "").strip(),
+            "Documentație": str(item.get("documentatie") or "").strip(),
+            "Efectuat": True,
+            "piese": [],
+            "consumabile": [],
+            "documentatii": [],
+        }
+    )
+    st.session_state[rows_key] = lista
+
+
+# ==============================================================================
+# FORMATARE, NR FISA & OPERATII DB
+# ==============================================================================
+
 def _formateaza_nr_fisa(numar: int, cfg: dict[str, Any]) -> str:
     prefix = str(cfg.get("prefix_nr_fisa") or "FM").strip()
     lungime = int(cfg.get("lungime_nr_fisa") or 4)
@@ -201,7 +456,7 @@ def _estimeaza_nr_fisa_urmator(cfg: dict[str, Any]) -> str:
     with db_cursor() as c:
         c.execute("SELECT COALESCE(MAX(id), 0) + 1 AS urm FROM client_operatiuni_mentenanta_recurente")
         row = c.fetchone()
-        urm = int(row["urm"] if isinstance(row, dict) else row[0]) if row else 1
+    urm = int(row["urm"] if isinstance(row, dict) else row[0]) if row else 1
     return _formateaza_nr_fisa(urm, cfg)
 
 
@@ -241,7 +496,7 @@ def construieste_titlu_operatiuni_pdf(
 
 
 def construieste_nume_fisier_pdf(titlu_pdf: str) -> str:
-    baza = re.sub(r'[\/:*?"<>|]+', "", str(titlu_pdf or "Operatiuni de intretinere")).strip()
+    baza = re.sub(r'[\\/:*?"<>|]+', "", str(titlu_pdf or "Operatiuni de intretinere")).strip()
     baza = re.sub(r"\s+", "_", baza)
     return f"{baza}.pdf"
 
@@ -500,6 +755,8 @@ def _curata_chei_sesiune_mentenanta() -> None:
         "ment_inp_val_",
         "ment_inp_um_",
         "ment_chk_db_",
+        "ment_prag_cat_",
+        "ment_prag_doar_active_",
     )
     for k in list(st.session_state.keys()):
         if k.startswith(prefixe):
@@ -669,6 +926,84 @@ def _render_tabel_operatiuni_identic(rows: list[dict], key_prefix: str, editable
     )
 
 
+def _render_clasificare_praguri(
+    masina_obj: dict,
+    rows_key: str,
+    ore_curente: float | None,
+) -> None:
+    mid = masina_obj["id"]
+    praguri = _construieste_lista_praguri_masina(masina_obj, ore_curente)
+    if not praguri:
+        return
+
+    st.markdown("#### 🎯 Clasificare Operațiuni pe Praguri (Zilnică / Lunară / Ore Funcționare)")
+    if ore_curente is not None:
+        st.caption(f"Ore funcționare luate în calcul: **{ore_curente:g} h**.")
+    else:
+        st.caption("Introdu **Ore Funcționare Utilaj** mai sus (ex. `2000` sau `5000`) pentru a marca automat pragurile depășite.")
+
+    fc1, fc2 = st.columns([2.0, 1.4], vertical_alignment="center")
+    with fc1:
+        cat_sel = st.selectbox(
+            "Filtrează pragul / perioada",
+            options=["Toate pragurile", "Zilnică", "Lunară", "Ore funcționare"],
+            key=f"ment_prag_cat_{mid}",
+        )
+    with fc2:
+        doar_active = st.checkbox(
+            "Doar praguri depășite / active",
+            value=False,
+            key=f"ment_prag_doar_active_{mid}",
+        )
+
+    filtrate: list[dict[str, Any]] = []
+    for p in praguri:
+        if cat_sel != "Toate pragurile" and p.get("categorie_prag") != cat_sel:
+            continue
+        if doar_active and "DEPĂȘIT" not in str(p.get("stare_prag") or "") and "Activ" not in str(p.get("stare_prag") or ""):
+            continue
+        filtrate.append(p)
+
+    if not filtrate:
+        st.info("Nu există operațiuni care să corespundă filtrului de prag selectat.")
+        return
+
+    df_prag = pd.DataFrame(
+        [
+            {
+                "Categorie Prag": p.get("categorie_prag"),
+                "Prag / Interval": p.get("detaliu_prag"),
+                "Stare Prag": p.get("stare_prag"),
+                "Ce ai de făcut (Operațiune)": p.get("operatiune"),
+                "Piese / Consumabile": " | ".join(filter(None, [p.get("piese"), p.get("consumabile")])),
+                "Sursă": p.get("sursa"),
+            }
+            for p in filtrate
+        ]
+    )
+    st.dataframe(df_prag, hide_index=True, use_container_width=True)
+
+    bc1, bc2 = st.columns([2.2, 1.8])
+    with bc1:
+        if st.button("➕ Încarcă toate operațiunile afișate din prag în tabel", key=f"ment_btn_add_prag_all_{mid}"):
+            for item in filtrate:
+                _adauga_item_prag_in_rows(rows_key, item)
+            st.toast(f"✅ Au fost adăugate {len(filtrate)} operațiuni din prag.")
+    with bc2:
+        praguri_depasite = [
+            p for p in praguri
+            if "DEPĂȘIT" in str(p.get("stare_prag") or "")
+        ]
+        if praguri_depasite and st.button(
+            f"🚨 Încarcă doar pragurile depășite ({len(praguri_depasite)})",
+            type="primary",
+            key=f"ment_btn_add_prag_dep_{mid}",
+        ):
+            for item in praguri_depasite:
+                _adauga_item_prag_in_rows(rows_key, item)
+            st.toast(f"✅ Au fost adăugate {len(praguri_depasite)} operațiuni de la pragurile depășite.")
+
+
 def _render_sectiune_operatiuni(
     masina_obj: dict,
     firma_nume: str,
@@ -677,6 +1012,7 @@ def _render_sectiune_operatiuni(
     frecventa_init: str,
     nr_fisa_curent: str,
     cfg: dict[str, Any],
+    ore_curente: float | None = None,
 ):
     mid = masina_obj["id"]
     den_masina = str(masina_obj.get("denumire") or "").strip()
@@ -718,6 +1054,9 @@ def _render_sectiune_operatiuni(
         )
 
     if is_unlocked:
+        _render_clasificare_praguri(masina_obj=masina_obj, rows_key=rows_key, ore_curente=ore_curente)
+        st.markdown("---")
+
         catalog_db = _get_catalog_operatiuni_cached()
         st.markdown("#### 📎 Încarcă / Setează operațiune, parametri, piese necesare, consumabile și documentații")
         placeholder_cat = cfg["placeholder_catalog"]
@@ -775,7 +1114,6 @@ def _render_sectiune_operatiuni(
             key=f"ment_chk_db_{b_key}",
         )
 
-        # Adaugarea se face INAINTE de randarea tabelului -> se reflecta imediat in acelasi ciclu, FARA st.rerun()!
         if st.button("➕ Adaugă operațiunea în tabel", key=f"ment_btn_add_op_{b_key}"):
             if not op_noua:
                 st.warning(mesaje["operatiune_goala"])
@@ -822,7 +1160,7 @@ def _render_sectiune_operatiuni(
                 for i, r in enumerate(rows_curente)
             }
             ms_key = f"ment_ms_del_ops_{mid}"
-            de_sters = st.multiselect(
+            st.multiselect(
                 "Selectează operațiunile de șters",
                 options=list(opt_del.keys()),
                 key=ms_key,
@@ -834,6 +1172,7 @@ def _render_sectiune_operatiuni(
                 args=(rows_key, ms_key, opt_del, mesaje["selecteaza_pentru_stergere"]),
             )
     else:
+        _render_clasificare_praguri(masina_obj=masina_obj, rows_key=rows_key, ore_curente=ore_curente)
         st.warning(mesaje["sistem_blocat"])
 
     rows_pentru_tabel = list(st.session_state.get(rows_key) or [])
@@ -879,7 +1218,6 @@ def _render_istoric_mentenanta(firme_dict: dict[str, dict], cfg: dict[str, Any])
         st.info(mesaje["fara_istoric"])
         return
 
-    # Filtrare rapida in memorie pentru reducerea randarii DOM-ului
     cf1, cf2 = st.columns([2, 1])
     filtru_text = cf1.text_input(
         "🔍 Caută în istoric (Nr. fișă, firmă, utilaj, frecvență)",
@@ -989,7 +1327,6 @@ def render_mentenanta():
 
     st.subheader(mesaje["titlu_pagina"])
 
-    # Afisare notificari generate in callback-uri fara rerun suplimentar
     if toast_msg := st.session_state.pop("ment_flash_toast", None):
         st.toast(toast_msg)
     if warn_msg := st.session_state.pop("ment_flash_warn", None):
@@ -1121,7 +1458,7 @@ def render_mentenanta():
         draft["ore_functionare"] = e1.text_input(
             "Ore Funcționare Utilaj",
             value=str(draft.get("ore_functionare", "")),
-            placeholder="ex: 14520",
+            placeholder="ex: 2500 / 5200",
         )
         draft["ore_cumulate"] = e2.text_input(
             f"Ore Cumulate (din {prag_int_m}h)",
@@ -1146,6 +1483,7 @@ def render_mentenanta():
             value=urmatoarea_rev_default,
         )
 
+    ore_curente = _parse_numar_ore(draft.get("ore_functionare"))
     nr_fisa_curent = draft.get("edit_nr_fisa") or _estimeaza_nr_fisa_urmator(cfg)
 
     with st.expander(f"🛠️ Operațiuni Mentenanță — {sel_masina} ({masina_obj.get('tip_masina') or '-'})", expanded=True):
@@ -1157,6 +1495,7 @@ def render_mentenanta():
             frecventa_init=tip_int_masina,
             nr_fisa_curent=nr_fisa_curent,
             cfg=cfg,
+            ore_curente=ore_curente,
         )
 
     st.markdown("---")
@@ -1260,5 +1599,3 @@ def render_mentenanta():
             st.rerun()
         except Exception as exc:
             st.error(f"⚠️ Eroare la salvarea fișei / generarea PDF: {exc}")
-
-    _render_istoric_mentenanta(firme_dict, cfg)
