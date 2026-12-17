@@ -398,6 +398,83 @@ def render_deblocare():
                 else:
                     st.error("❌ Parolă incorectă!")
 
+def render_import_date_masini():
+    import json
+    from config import db_cursor
+    from services.import_masini_service import MODURI_CONFLICT_MASINA, importa_date_masina
+
+    st.subheader("📥 SistemAdmin — Import Date Mașini")
+    st.caption(
+        "Importă utilaje, parametri tehnici, subansambluri, piese și parametri preventivi din JSON, "
+        "fără a suprascrie mașini asemănătoare."
+    )
+
+    with db_cursor() as c:
+        c.execute("SELECT id, nume_firma FROM firme ORDER BY nume_firma ASC, id ASC")
+        firme_rows = [dict(r) for r in (c.fetchall() or [])]
+
+    if not firme_rows:
+        st.warning("⚠️ Nu există nicio firmă în baza de date (`firme`).")
+        return
+
+    opt_firme = {f"{r['nume_firma']} (ID {r['id']})": int(r["id"]) for r in firme_rows}
+    col_f, col_m = st.columns([2.0, 1.4])
+    with col_f:
+        firma_sel = st.selectbox("Firmă țintă", options=list(opt_firme.keys()), key="sysadm_import_firma")
+        firma_id = opt_firme[firma_sel]
+    with col_m:
+        mod_conflict = st.selectbox(
+            "La mașină existentă",
+            options=list(MODURI_CONFLICT_MASINA),
+            index=0,
+            key="sysadm_import_mod_conflict",
+            help="'sar' = nu suprascrie; 'eroare' = oprește; 'actualizeaza' = actualizează parametrii și adaugă lipsurile; 'nou' = inserează separat.",
+        )
+
+    uploaded_json = st.file_uploader("Încarcă fișier JSON (.json)", type=["json"], key="sysadm_import_file")
+    if uploaded_json is not None:
+        try:
+            st.session_state["sysadm_import_json_txt"] = uploaded_json.getvalue().decode("utf-8")
+        except Exception as exc:
+            st.error(f"⚠️ Nu s-a putut citi fișierul: {exc}")
+
+    if "sysadm_import_json_txt" not in st.session_state:
+        st.session_state["sysadm_import_json_txt"] = json.dumps(
+            {
+                "masina": {
+                    "denumire": "Presă hidraulică Bussmann HP M 100 / HPM 100 (100 tf)",
+                    "tip_masina": "W. Bussmann KG. München — HP M 100 / HPM 100",
+                    "serie": "Fabr. 0291 (1955)",
+                    "parametri_tehnici": {"Forță maximă presare": "100 t", "Cursă berbec": "400 mm"},
+                },
+                "structura": [],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    json_txt = st.text_area(
+        "Conținut JSON",
+        value=st.session_state["sysadm_import_json_txt"],
+        height=260,
+        key="sysadm_import_editor",
+    )
+
+    if st.button("🚀 Importă Mașina", type="primary", key="sysadm_btn_import_masina"):
+        try:
+            payload = json.loads(json_txt)
+            rez = importa_date_masina(firma_id=firma_id, data=payload, mod_conflict_override=mod_conflict)
+            if rez["actiune"] == "sarit":
+                st.info(
+                    f"ℹ️ Nu s-a suprascris nimic: există deja mașina **ID {rez['masina_id']}** "
+                    f"({rez['denumire_masina']} | serie: `{rez['serie']}`)."
+                )
+            else:
+                st.success(
+                    f"✅ Import ({rez['actiune']}): **{rez['denumire_masina']}** (ID **{rez['masina_id']}**)."
+                )
+        except Exception as exc:
+            st.error(f"⚠️ Eroare la import: {exc}")
 
 MENIU_STRUCTURA = {
     "📈 0. DashBoard": {
@@ -434,6 +511,7 @@ MENIU_STRUCTURA = {
         "🔑 Deblocare": ("__local__", "render_deblocare"),
         "⚙️ Setări": ("pages.setari", "render_setari"),
         "👷 Operatori & Sesizări": ("pages.admin_operatori_ui", "render_administrare_operatori_si_sesizari"),
+        "📥 Import date mașini": ("__local__", "render_import_date_masini"),
     },
 }
 
