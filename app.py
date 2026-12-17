@@ -398,8 +398,8 @@ def render_deblocare():
                 else:
                     st.error("❌ Parolă incorectă!")
 
+
 def render_import_date_masini():
-    import json
     from config import db_cursor
     from services.import_masini_service import MODURI_CONFLICT_MASINA, importa_date_masina
 
@@ -475,6 +475,7 @@ def render_import_date_masini():
                 )
         except Exception as exc:
             st.error(f"⚠️ Eroare la import: {exc}")
+
 
 MENIU_STRUCTURA = {
     "📈 0. DashBoard": {
@@ -563,3 +564,7 @@ try:
     else:
         handler = _incarca_handler_pagina(mod_path, func_name)
         handler()
+except Exception as exc:
+    st.error(f"❌ Eroare la încărcarea modulului **{submeniu_sel}**: `{exc}`")
+    with st.expander("Detalii tehnice (Traceback)"):
+        st.code(traceback.format_exc(), language="python")
