@@ -46,6 +46,20 @@ class ReparatiiRepository(BaseRepository):
         return BaseRepository().fetch_all(query, (lim,))
 
     @classmethod
+    def get_by_id(cls, rec_id: int):
+        _asigura_indexuri_reparatii_once()
+        query = """
+            SELECT id, firma, masina, subansamblu, defect, cod_eroare, piese_json,
+                   titlu AS titlu_lucrare, simptom, solutie, stare_finala AS stare_fin,
+                   durata AS durata_min, optimizari, tehnician AS tehnician_nume,
+                   verificator AS verificator_nume, data_creare AS data, tip_interventie
+            FROM reparatii
+            WHERE id = %s
+        """
+        rows = BaseRepository().fetch_all(query, (int(rec_id),))
+        return rows[0] if rows else None
+
+    @classmethod
     def insert(cls, data):
         _asigura_indexuri_reparatii_once()
         query = """
@@ -78,3 +92,49 @@ class ReparatiiRepository(BaseRepository):
         cls.get_all.clear()
         cls.get_recente_pentru_piese.clear()
         return res["id"] if res else None
+
+    @classmethod
+    def update(cls, rec_id: int, data: dict) -> bool:
+        _asigura_indexuri_reparatii_once()
+        query = """
+            UPDATE reparatii
+            SET firma = %s,
+                masina = %s,
+                subansamblu = %s,
+                defect = %s,
+                cod_eroare = %s,
+                piese_json = %s,
+                titlu = %s,
+                simptom = %s,
+                solutie = %s,
+                stare_finala = %s,
+                durata = %s,
+                optimizari = %s,
+                tehnician = %s,
+                verificator = %s,
+                tip_interventie = %s
+            WHERE id = %s
+        """
+        params = (
+            data.get("firma"),
+            data.get("masina"),
+            data.get("subansamblu"),
+            data.get("defect"),
+            data.get("cod_eroare"),
+            json.dumps(data.get("piese_valide", []), ensure_ascii=False),
+            data.get("titlu_lucrare"),
+            data.get("simptom"),
+            data.get("solutie"),
+            data.get("stare_fin"),
+            data.get("durata_min"),
+            data.get("optimizari"),
+            data.get("tehnician_nume"),
+            data.get("verificator_nume"),
+            data.get("tip_interventie"),
+            int(rec_id),
+        )
+        with db_cursor() as cur:
+            cur.execute(query, params)
+        cls.get_all.clear()
+        cls.get_recente_pentru_piese.clear()
+        return True
