@@ -74,7 +74,7 @@ def _extrage_info_masina(masina_obj: dict[str, Any] | None) -> tuple[str, float 
         return "", None
 
     locatie = ""
-    for col_loc in ("locatie", "locatie_masina", "punct_lucru", "adresa", "sectie", "hala"):
+    for col_loc in ("locatie_utilaj", "locatie", "locatie_masina", "punct_lucru", "adresa", "sectie", "hala"):
         val_loc = str(masina_obj.get(col_loc) or "").strip()
         if val_loc:
             locatie = val_loc
@@ -167,6 +167,8 @@ def _init_session_state(cota_tva_implicita: float) -> None:
         "oferta_2_disc_val": 0.0,
         "oferta_2_tva_pct": cota_tva_implicita,
         "oferta_msg_info": None,
+        "oferta_2_locatie_interventie": "",
+        "oferta_2_last_masina_loc_sync": None,
     }
     for k, v in defaults.items():
         st.session_state.setdefault(k, v)
@@ -280,6 +282,10 @@ def _cb_incarca_oferta_selectata(opt_masini_valide: list[str]) -> None:
     if rec.get("cota_tva_pct") is not None:
         st.session_state["oferta_2_tva_pct"] = float(rec["cota_tva_pct"])
 
+    loc_rec = str(rec.get("locatie_interventie") or "").strip()
+    if loc_rec:
+        st.session_state["oferta_2_locatie_interventie"] = loc_rec
+
     st.session_state["oferta_pdf_bytes"] = None
     st.session_state["oferta_pdf_deschis"] = False
     st.session_state["oferta_2_editor_counter"] = st.session_state.get("oferta_2_editor_counter", 0) + 1
@@ -390,6 +396,8 @@ def _proceseaza_salvare_si_actiune(
     actiune: str,
     firma_obj: dict,
     masina_selectata: str,
+    locatie_interventie: str,
+    km_dus_intors_activ: float,
     data_oferta_str: str,
     moneda_oferta: str,
     curs_valutar_activ: float | None,
@@ -463,6 +471,8 @@ def _proceseaza_salvare_si_actiune(
         este_revizuita=era_deja_salvata,
         semnatura_png=semnatura_png,
     )
+    payload_pdf["locatie_interventie"] = (locatie_interventie or "").strip()
+    payload_pdf["km_dus_intors"] = km_dus_intors_activ
 
     nume_fisier_pdf = construieste_nume_fisier_oferta(
         nr_oferta=nou_id,
@@ -531,29 +541,29 @@ def _deschide_pdf_in_browser(pdf_bytes: bytes, nume_fisier: str) -> None:
     nume_curat = str(nume_fisier or NUME_FISIER_PDF_IMPLICIT).replace('"', "").replace("'", "")
     html_code = f"""
     <div style="margin: 6px 0 12px 0;">
-        <a id="link_pdf_oferta" href="#" target="_blank" rel="noopener"
-           style="display:inline-block; padding:6px 12px; border-radius:6px;
-                  background:#1E293B; color:#FFFFFF; text-decoration:none; font-size:14px;">
-            🔗 Deschide {nume_curat} în browser
-        </a>
+      <a id="link_pdf_oferta" href="#" target="_blank" rel="noopener"
+         style="display:inline-block; padding:6px 12px; border-radius:6px;
+                background:#1E293B; color:#FFFFFF; text-decoration:none; font-size:14px;">
+        🔗 Deschide {nume_curat} în browser
+      </a>
     </div>
     <script>
-        (function() {{
-            const b64 = "{pdf_b64}";
-            const byteChars = atob(b64);
-            const byteNumbers = new Array(byteChars.length);
-            for (let i = 0; i < byteChars.length; i++) {{
-                byteNumbers[i] = byteChars.charCodeAt(i);
-            }}
-            const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
-            const url = URL.createObjectURL(blob);
-            const linkEl = document.getElementById("link_pdf_oferta");
-            if (linkEl) linkEl.href = url;
-            const win = window.open(url, "_blank");
-            if (!win && linkEl) {{
-                linkEl.textContent = "🔗 Browserul a blocat fila nouă — click aici pentru {nume_curat}";
-            }}
-        }})();
+      (function() {{
+        const b64 = "{pdf_b64}";
+        const byteChars = atob(b64);
+        const byteNumbers = new Array(byteChars.length);
+        for (let i = 0; i < byteChars.length; i++) {{
+          byteNumbers[i] = byteChars.charCodeAt(i);
+        }}
+        const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
+        const url = URL.createObjectURL(blob);
+        const linkEl = document.getElementById("link_pdf_oferta");
+        if (linkEl) linkEl.href = url;
+        const win = window.open(url, "_blank");
+        if (!win && linkEl) {{
+          linkEl.textContent = "🔗 Browserul a blocat fila nouă — click aici pentru {nume_curat}";
+        }}
+      }})();
     </script>
     """
     components.html(html_code, height=54)
@@ -577,20 +587,20 @@ def render_oferte() -> None:
     c1, c2, c3 = st.columns([2.2, 2.2, 1.2], vertical_alignment="bottom")
     with c1:
         sel_firma = st.selectbox("Firmă client *", options=list(firme_dict.keys()), key="oferta_2_firma")
-    firma_obj = firme_dict[sel_firma]
-    fid = firma_obj.get("id")
+        firma_obj = firme_dict[sel_firma]
+        fid = firma_obj.get("id")
 
-    km_firma_raw = firma_obj.get("distanta_km")
-    try:
-        km_firma = float(km_firma_raw) if km_firma_raw not in (None, "") else 0.0
-    except (TypeError, ValueError):
-        km_firma = 0.0
+        km_firma_raw = firma_obj.get("distanta_km")
+        try:
+            km_firma = float(km_firma_raw) if km_firma_raw not in (None, "") else 0.0
+        except (TypeError, ValueError):
+            km_firma = 0.0
 
-    masini_firma_map: dict[str, dict[str, Any]] = {}
-    for m in masini_db:
-        den_m = str(m.get("denumire") or "").strip()
-        if den_m and (fid is None or m.get("firma_id") == fid):
-            masini_firma_map.setdefault(den_m, m)
+        masini_firma_map: dict[str, dict[str, Any]] = {}
+        for m in masini_db:
+            den_m = str(m.get("denumire") or "").strip()
+            if den_m and (fid is None or m.get("firma_id") == fid):
+                masini_firma_map.setdefault(den_m, m)
 
     with c2:
         opt_mas = [OPT_FARA_MASINA] + sorted(masini_firma_map.keys())
@@ -601,9 +611,20 @@ def render_oferte() -> None:
         st.text_input("Data ofertă", value=data_oferta_str, disabled=True, key="oferta_2_data")
 
     are_masina_selectata = bool(masina_selectata and masina_selectata != OPT_FARA_MASINA)
+    loc_masina, km_masina = _extrage_info_masina(masini_firma_map.get(masina_selectata))
+
+    if st.session_state.get("oferta_2_last_masina_loc_sync") != masina_selectata:
+        st.session_state["oferta_2_last_masina_loc_sync"] = masina_selectata
+        st.session_state["oferta_2_locatie_interventie"] = loc_masina if are_masina_selectata else ""
+
+    locatie_interventie = st.text_input(
+        "Locație intervenție / ofertă (editabilă — utilă la autovehicule)",
+        key="oferta_2_locatie_interventie",
+    )
+
+    km_dus_intors_activ = km_masina if km_masina is not None else km_firma
     if are_masina_selectata:
-        loc_masina, km_masina = _extrage_info_masina(masini_firma_map.get(masina_selectata))
-        loc_txt = f" | 📍 **Locație mașină:** `{loc_masina}`" if loc_masina else ""
+        loc_txt = f" | 📍 **Locație fișă utilaj:** `{loc_masina}`" if loc_masina else ""
         if km_masina is not None:
             km_txt = f"🛣️ **Km mașină (dus-întors):** `{km_masina:g} km` *(firmă: {km_firma:g} km)*"
         else:
@@ -915,6 +936,8 @@ def render_oferte() -> None:
     parametri_actiune = {
         "firma_obj": firma_obj,
         "masina_selectata": masina_selectata,
+        "locatie_interventie": locatie_interventie,
+        "km_dus_intors_activ": km_dus_intors_activ,
         "data_oferta_str": data_oferta_str,
         "moneda_oferta": moneda_oferta,
         "curs_valutar_activ": curs_valutar_activ,

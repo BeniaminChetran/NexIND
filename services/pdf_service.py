@@ -74,8 +74,8 @@ def get_date_firma_mea():
     with db_cursor() as cur:
         cur.execute("SELECT * FROM setari LIMIT 1")
         res = cur.fetchone()
-    if res:
-        return dict(res)
+        if res:
+            return dict(res)
     return {
         "nume_firma_mea": "SC Nexus Industrial SRL",
         "cui_mea": "",
@@ -186,8 +186,8 @@ def _construieste_antet_cu_sigla(
             banca_parts.append(f"SWIFT: {swift}")
         if banca_parts:
             stanga_elems.append(Paragraph(" | ".join(banca_parts), s_normal))
-    elif swift:
-        stanga_elems.append(Paragraph(f"SWIFT: {swift}", s_normal))
+        elif swift:
+            stanga_elems.append(Paragraph(f"SWIFT: {swift}", s_normal))
 
     style_titlu_dr = ParagraphStyle(
         "TitluDreapta",
@@ -766,6 +766,14 @@ def genereaza_pdf_oferta(data):
         if val_str and val_str.lower() not in ("none", "nan", "null"):
             parti_echipament.append(f"<b>{eticheta}:</b> {val_str}")
 
+    loc_oferta = str(data.get("locatie_interventie") or "").strip()
+    if loc_oferta:
+        parti_echipament.append(f"<b>Locație intervenție:</b> {loc_oferta}")
+
+    km_oferta_val = _parse_km_pdf(data.get("km_dus_intors"))
+    if km_oferta_val > 0:
+        parti_echipament.append(f"<b>Km dus-întors:</b> {formateaza_numar_ro(km_oferta_val)} km")
+
     if parti_echipament:
         linie_echipament = "<b>Date identificare Echipament:</b> " + "; ".join(parti_echipament)
         elements.append(Paragraph(linie_echipament, s_normal))
@@ -1176,11 +1184,11 @@ def genereaza_pdf_mentenanta(data):
         for r in randuri:
             conf = str(r.get("Conformitate") or "N/A").strip().upper()
             if conf == "DA":
-                conf_html = "<b>[X] DA</b>  [ ] NU  [ ] N/A"
+                conf_html = "<b>[X] DA</b> [ ] NU [ ] N/A"
             elif conf == "NU":
-                conf_html = "[ ] DA  <font color='#B91C1C'><b>[X] NU</b></font>  [ ] N/A"
+                conf_html = "[ ] DA <font color='#B91C1C'><b>[X] NU</b></font> [ ] N/A"
             else:
-                conf_html = "[ ] DA  [ ] NU  <b>[X] N/A</b>"
+                conf_html = "[ ] DA [ ] NU <b>[X] N/A</b>"
 
             tbl_rows.append([
                 Paragraph(str(r.get("Operațiune", "")), s_tbl),
