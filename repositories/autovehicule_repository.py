@@ -218,7 +218,7 @@ class AutovehiculeRepository(BaseRepository):
     @classmethod
     def asigura_subansambluri_auto(cls, firma_id: int, masina_id: int) -> int:
         """Creează subansamblurile standard de autovehicul dacă nu există deja."""
-        StructuraMasinaRepository.ensure_schema()
+        StructuraMasinaRepository.ensure_tables()
         structura_existenta = StructuraMasinaRepository.get_structura_masina(int(masina_id)) or []
         denumiri_existente = {
             str(n.get("denumire") or "").strip().lower()
@@ -256,7 +256,7 @@ class AutovehiculeRepository(BaseRepository):
         interval_revizie_km: int,
     ) -> int | None:
         """Asigură un subansamblu principal și adaugă parametrul de km parcurși între revizii."""
-        StructuraMasinaRepository.ensure_schema()
+        StructuraMasinaRepository.ensure_tables()
         structura = StructuraMasinaRepository.get_structura_masina(int(masina_id)) or []
         if not structura:
             cls.asigura_subansambluri_auto(firma_id, masina_id)
@@ -293,9 +293,3 @@ class AutovehiculeRepository(BaseRepository):
             zile_termen_reactie=7,
             sarcina_preventiva=f"Revizie tehnică autovehicul (schimb ulei motor, filtre, verificare generală la {interval_val:,} km)".replace(",", "."),
         )
-        
-
-    @classmethod
-    def ensure_schema(cls) -> None:
-    cls.ensure_tables()
-    
