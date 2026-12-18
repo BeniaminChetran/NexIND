@@ -30,8 +30,10 @@ OPT_FIRMA_IMPLICIT = "-- Alege firma --"
 OPT_MASINA_IMPLICIT = "Nicio mașină"
 OPT_SUB_IMPLICIT = "General"
 OPT_EROARE_IMPLICIT = "Niciunul"
+OPT_PIESA_IMPLICIT = "-- Alege piesa --"
 
 _fragment = getattr(st, "fragment", lambda fn: fn)
+_dialog = getattr(st, "dialog", None)
 
 
 # ----------------------------------
@@ -152,6 +154,9 @@ def _init_sau_reseteaza_act_draft(tehnician_def: str) -> None:
     )
     st.session_state["act_editor_counter"] = st.session_state.get("act_editor_counter", 0) + 1
     st.session_state.pop("_act_ctx_aplicat", None)
+    st.session_state.pop("act_piesa_selectata_catalog", None)
+    st.session_state.pop("_act_cod_eroare_pending", None)
+    st.session_state["_act_open_cod_eroare_dlg"] = False
 
 
 def _cb_anulare_activitate(tehnician_def: str) -> None:
@@ -218,7 +223,7 @@ def _adauga_piesa_in_df_activitate(
     furnizor_piesa: str,
 ) -> None:
     den_clean = normalizeaza_text_compact(denumire_piesa)
-    if not den_clean:
+    if not den_clean or den_clean == OPT_PIESA_IMPLICIT:
         return
     df_curr = st.session_state.get("df_piese_editor")
     if not isinstance(df_curr, pd.DataFrame):
@@ -242,7 +247,6 @@ def _render_cod_bare_vizual(cod_text: str) -> None:
     if not cod_curat:
         st.caption("Cod de bare: *nesetat*")
         return
-    # Reprezentare vizuală curată pentru scanare / identificare rapidă în depozit
     svg_url = f"https://bwipjs-api.metafloor.com/?bcid=code128&text={quote(cod_curat)}&scale=2&height=10&includetext"
     st.markdown(f"🏷️ **Cod de bare:** `{cod_curat}`")
     st.image(svg_url, caption=f"Code128: {cod_curat}", use_container_width=False)
@@ -268,8 +272,8 @@ def _cauta_docs_rapide_interventie(termen: str, masina_id=None) -> list[dict]:
         ]).lower()
         if not q or q in blob:
             rezultate.append(d)
-            if len(rezultate) >= 6:
-                break
+        if len(rezultate) >= 6:
+            break
     return rezultate
 
 
@@ -329,6 +333,85 @@ def _ruleaza_sync_fundal(payload: dict) -> None:
         logger.exception("Eroare la sincronizarea în fundal pentru raportul #%s: %s", payload.get("id"), exc)
 
 
+def _salveaza_cod_eroare_pe_masina(
+    masina_obj: dict,
+    firma_id,
+    cod_nou_raw: str,
+) -> tuple[bool, str, str]:
+    cod_nou = " ".join(str(cod_nou_raw or "").split()).strip()
+    if not cod_nou:
+        return False, "", "Completează codul de eroare."
+
+    erori_existente = [
+        e.strip()
+        for e in str(masina_obj.get("erori") or "").split(",")
+        if e.strip()
+    ]
+    existent_match = next(
+        (e for e in erori_existente if e.lower() == cod_nou.lower()),
+        None,
+    )
+    if existent_match:
+        return True, existent_match, f"Codul `{existent_match}` există deja la această mașină și a fost selectat."
+
+    lista_actualizata = erori_existente + [cod_nou]
+    erori_csv = ", ".join(lista_actualizata)
+    mid = int(masina_obj["id"])
+
+    try:
+        if hasattr(MasiniRepository, "update"):
+            MasiniRepository.update(mid, {"erori": erori_csv})
+        else:
+            from config import db_cursor
+            with db_cursor() as cur:
+                cur.execute("UPDATE masini SET erori = %s WHERE id = %s", (erori_csv, mid))
+
+        if hasattr(MasiniRepository, "get_all") and hasattr(MasiniRepository.get_all, "clear"):
+            MasiniRepository.get_all.clear()
+        if hasattr(MasiniRepository, "get_by_firma") and hasattr(MasiniRepository.get_by_firma, "clear"):
+            try:
+                MasiniRepository.get_by_firma.clear(int(firma_id))
+            except TypeError:
+                MasiniRepository.get_by_firma.clear()
+        _get_masini_by_firma_cached.clear()
+        return True, cod_nou, f"Codul `{cod_nou}` a fost adăugat la utilaj."
+    except Exception as exc:
+        logger.exception("Eroare la salvarea codului de eroare pe mașina #%s: %s", mid, exc)
+        return False, "", f"Eroare la salvare: {exc}"
+
+
+def _continut_dialog_cod_eroare(masina_obj: dict, firma_id, k_err: str) -> None:
+    den_masina = str(masina_obj.get("denumire") or "Utilaj")
+    st.caption(f"Utilaj: **{den_masina}**")
+    cod_nou = st.text_input(
+        "Cod eroare nou *",
+        placeholder="ex: AL29, E-104, F0002",
+        key="_dlg_cod_eroare_txt",
+    )
+
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("Salvează și selectează", type="primary", use_container_width=True, key="_dlg_btn_save_err"):
+            ok, cod_final, msg = _salveaza_cod_eroare_pe_masina(masina_obj, firma_id, cod_nou)
+            if not ok:
+                st.error(msg)
+                return
+            st.session_state["_act_cod_eroare_pending"] = (k_err, cod_final)
+            st.session_state["_act_open_cod_eroare_dlg"] = False
+            st.session_state["_act_toast_msg"] = f"✅ {msg}"
+            st.rerun()
+    with c2:
+        if st.button("Închide", use_container_width=True, key="_dlg_btn_close_err"):
+            st.session_state["_act_open_cod_eroare_dlg"] = False
+            st.rerun()
+
+
+if _dialog is not None:
+    @_dialog("Adaugă cod eroare pentru mașină")
+    def _dialog_cod_eroare(masina_obj: dict, firma_id, k_err: str) -> None:
+        _continut_dialog_cod_eroare(masina_obj, firma_id, k_err)
+
+
 # ----------------------------------
 # -------- FRAGMENTE & ECRANE ------
 # ----------------------------------
@@ -381,10 +464,13 @@ def _render_sectiune_piese_interventie(sel_masina: str, piese_detaliate: list[di
     if not piese_filtrate:
         piese_filtrate = piese_detaliate
 
-    opt_piese_den = [p["denumire"] for p in piese_filtrate]
+    opt_piese_den = [OPT_PIESA_IMPLICIT] + [p["denumire"] for p in piese_filtrate]
     piese_by_den = {p["denumire"]: p for p in piese_detaliate}
 
-    if opt_piese_den:
+    if len(opt_piese_den) > 1:
+        if st.session_state.get("act_piesa_selectata_catalog") not in opt_piese_den:
+            st.session_state["act_piesa_selectata_catalog"] = OPT_PIESA_IMPLICIT
+
         s1, s2, s3 = st.columns([2.2, 0.8, 1.0])
         with s1:
             piesa_aleasa_den = st.selectbox(
@@ -407,29 +493,38 @@ def _render_sectiune_piese_interventie(sel_masina: str, piese_detaliate: list[di
                 key="act_tip_adaus_catalog",
             )
 
-        p_info = piese_by_den.get(piesa_aleasa_den) or {}
+        piesa_valida = piesa_aleasa_den != OPT_PIESA_IMPLICIT
+        p_info = piese_by_den.get(piesa_aleasa_den) or {} if piesa_valida else {}
         stoc_actual = float(p_info.get("stoc_curent") or 0.0)
         loc_depozit = normalizeaza_text_compact(p_info.get("locatie_stoc")) or "Nespecificată"
         cod_bare_p = normalizeaza_text_compact(p_info.get("cod_bare"))
         param_p = normalizeaza_text_compact(p_info.get("parametri"))
         furn_p = normalizeaza_text_compact(p_info.get("furnizor")) or "Nespecificat"
 
-        stoc_badge = f"`{stoc_actual:g}`" if stoc_actual >= 0 else f"🔴 **`{stoc_actual:g}` (PE MINUS)**"
-        st.info(
-            f"📍 **Locație depozit:** `{loc_depozit}` | 📦 **Stoc curent:** {stoc_badge} | "
-            f"🏭 **Furnizor:** `{furn_p}`"
-            + (f" | ⚙️ **Parametri:** `{param_p}`" if param_p else "")
-        )
-        if cod_bare_p:
-            _render_cod_bare_vizual(cod_bare_p)
+        if piesa_valida:
+            stoc_badge = f"`{stoc_actual:g}`" if stoc_actual >= 0 else f"🔴 **`{stoc_actual:g}` (PE MINUS)**"
+            st.info(
+                f"📍 **Locație depozit:** `{loc_depozit}` | 📦 **Stoc curent:** {stoc_badge} | "
+                f"🏭 **Furnizor:** `{furn_p}`"
+                + (f" | ⚙️ **Parametri:** `{param_p}`" if param_p else "")
+            )
+            if cod_bare_p:
+                _render_cod_bare_vizual(cod_bare_p)
+        else:
+            st.caption("Alege o piesă din listă pentru a vedea stocul, locația și a o adăuga.")
 
-        if st.button("➕ Adaugă piesa selectată în listă", key="btn_add_piesa_catalog"):
+        if st.button(
+            "➕ Adaugă piesa selectată în listă",
+            key="btn_add_piesa_catalog",
+            disabled=not piesa_valida,
+        ):
             _adauga_piesa_in_df_activitate(
                 denumire_piesa=piesa_aleasa_den,
                 cantitate=cant_adaus,
                 tip_piesa=tip_adaus,
                 furnizor_piesa=furn_p,
             )
+            st.session_state["act_piesa_selectata_catalog"] = OPT_PIESA_IMPLICIT
             st.rerun()
 
     with st.expander("🆕 Piesă nouă / Furnizată de client (cu verificare anti-duplicat)", expanded=False):
@@ -864,7 +959,6 @@ def render_activitati() -> None:
         args=("act_draft", k_simptom, "simptom"),
     )
 
-    # 1. Zona de piese imediat sub Simptom și înainte de Defect & Soluție
     piese_detaliate = _get_piese_detaliate_cached()
     edited_df = _render_sectiune_piese_interventie(sel_masina, piese_detaliate)
 
@@ -878,17 +972,46 @@ def render_activitati() -> None:
             args=("act_draft", k_defect, "defect"),
         )
 
-        opt_erori = [OPT_EROARE_IMPLICIT] + erori
         k_err, _ = lega_camp("act_draft", "cod_eroare", OPT_EROARE_IMPLICIT, "act", "act_cnt")
+        pending_err = st.session_state.pop("_act_cod_eroare_pending", None)
+        if isinstance(pending_err, tuple) and len(pending_err) == 2:
+            p_key, p_val = pending_err
+            if p_key == k_err and p_val:
+                st.session_state[k_err] = p_val
+                draft["cod_eroare"] = p_val
+                if p_val not in erori and p_val != OPT_EROARE_IMPLICIT:
+                    erori.append(p_val)
+
+        opt_erori = [OPT_EROARE_IMPLICIT] + list(dict.fromkeys(erori))
         _asigura_valoare_in_optiuni(draft, k_err, "cod_eroare", opt_erori, OPT_EROARE_IMPLICIT)
 
-        cod_eroare = st.selectbox(
-            "Cod Eroare",
-            options=opt_erori,
-            key=k_err,
-            on_change=sync_camp,
-            args=("act_draft", k_err, "cod_eroare"),
-        )
+        col_err_dd, col_err_btn = st.columns([4.2, 1.3], vertical_alignment="bottom")
+        with col_err_dd:
+            cod_eroare = st.selectbox(
+                "Cod Eroare",
+                options=opt_erori,
+                key=k_err,
+                on_change=sync_camp,
+                args=("act_draft", k_err, "cod_eroare"),
+            )
+        with col_err_btn:
+            can_add_err = bool(m_match and m_match.get("id") is not None)
+            if st.button(
+                "+ Cod nou",
+                key="btn_open_dlg_cod_eroare_act",
+                use_container_width=True,
+                disabled=not can_add_err,
+                help="Adaugă un cod de eroare nou pentru mașina selectată" if can_add_err else "Selectează o mașină din listă.",
+            ):
+                st.session_state["_act_open_cod_eroare_dlg"] = True
+                st.rerun()
+
+        if st.session_state.get("_act_open_cod_eroare_dlg") and m_match:
+            if _dialog is not None:
+                _dialog_cod_eroare(m_match, firma_obj.get("id"), k_err)
+            else:
+                with st.expander("➕ Adaugă cod eroare pentru mașină", expanded=True):
+                    _continut_dialog_cod_eroare(m_match, firma_obj.get("id"), k_err)
 
     with c2:
         k_sol, _ = lega_camp("act_draft", "solutie", "", "act", "act_cnt")
@@ -1001,7 +1124,6 @@ def render_activitati() -> None:
             st.error("⚠️ Nu s-a putut salva raportul în baza de date. Verifică conexiunea și încearcă din nou.")
             return
 
-        # Actualizare stocuri (inclusiv pe minus) și trigger către fișa de comenzi
         triggere_comanda: list[str] = []
         for p in piese_valide:
             den_p = normalizeaza_text_compact(p.get("Piesa"))
