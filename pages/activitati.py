@@ -418,7 +418,7 @@ if _dialog is not None:
 
 @_fragment
 def _render_sectiune_piese_interventie(sel_masina: str, piese_detaliate: list[dict]) -> pd.DataFrame:
-    """Zona de piese situată sub Simptom și înainte de Defect & Soluție."""
+    """Zona de piese situată sub Simptom și înainte de Defect & Activități efectuate."""
     st.markdown("##### 🔩 Piese Utilizate / Înlocuite / Necesare (Căutare, Stoc, Locație & Cod de Bare)")
 
     c_search1, c_search2 = st.columns([2.2, 1.3])
@@ -714,10 +714,10 @@ def _render_ecran_raport_salvat(tehnician_def: str) -> None:
         st.caption("ℹ️ Nu s-a găsit nicio ofertă asociată momentan pentru această firmă/lucrare. Se va trimite doar raportul PDF.")
 
     if st.session_state.pop("solutie_indexata_flash", False):
-        st.info("📚 Soluția (`[SOL]`) a fost adăugată și în indexul de documentație.")
+        st.info("📚 Activitățile efectuate (`[SOL]`) au fost adăugate și în indexul de documentație.")
 
     if st.session_state.pop("solutie_indexata_eroare", False):
-        st.warning("⚠️ Raportul a fost salvat, dar soluția nu a putut fi adăugată în indexul de documentație.")
+        st.warning("⚠️ Raportul a fost salvat, dar activitățile efectuate nu au putut fi adăugate în indexul de documentație.")
 
     col_act1, col_act2, col_act3 = st.columns([1.4, 1.8, 1.3])
     with col_act1:
@@ -1016,7 +1016,7 @@ def render_activitati() -> None:
     with c2:
         k_sol, _ = lega_camp("act_draft", "solutie", "", "act", "act_cnt")
         solutie = st.text_area(
-            "Soluție",
+            "Activități efectuate",
             key=k_sol,
             on_change=sync_camp,
             args=("act_draft", k_sol, "solutie"),
@@ -1087,7 +1087,7 @@ def render_activitati() -> None:
     _render_consultare_rapida_docs(cod_eroare, masina_id_sel)
 
     salveaza_in_index_sol = st.checkbox(
-        "💾 Salvează soluția și în Indexul de Documentație (`[SOL]`) la finalizare",
+        "💾 Salvează activitățile efectuate și în Indexul de Documentație (`[SOL]`) la finalizare",
         value=False,
         key="act_save_to_doc_sol",
     )
@@ -1167,7 +1167,7 @@ def render_activitati() -> None:
                 if str(defect or "").strip():
                     text_sol_parti.append(f"Defect: {str(defect).strip()}")
                 if str(solutie or "").strip():
-                    text_sol_parti.append(f"Soluție: {str(solutie).strip()}")
+                    text_sol_parti.append(f"Activități efectuate: {str(solutie).strip()}")
                 if str(optimizari or "").strip():
                     text_sol_parti.append(f"Recomandări: {str(optimizari).strip()}")
 
@@ -1188,7 +1188,7 @@ def render_activitati() -> None:
                 _get_documentatie_cached.clear()
                 st.session_state["solutie_indexata_flash"] = True
             except Exception as exc:
-                logger.warning("Nu s-a putut salva soluția în indexul de documentație: %s", exc)
+                logger.warning("Nu s-a putut salva în indexul de documentație: %s", exc)
                 st.session_state["solutie_indexata_eroare"] = True
 
         pdf_bytes = genereaza_pdf({

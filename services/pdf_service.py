@@ -1,6 +1,6 @@
-#----------------------------------
-#-------services/pdf_service.py------
-#----------------------------------
+# ----------------------------------
+# -------services/pdf_service.py------
+# ----------------------------------
 
 import io
 import os
@@ -31,11 +31,11 @@ def inregistreaza_fonturi():
 
     cai_regular = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "C:\\Windows\\Fonts\\arial.ttf"
+        "C:\\Windows\\Fonts\\arial.ttf",
     ]
     cai_bold = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "C:\\Windows\\Fonts\\arialbd.ttf"
+        "C:\\Windows\\Fonts\\arialbd.ttf",
     ]
 
     for path in cai_regular:
@@ -93,7 +93,7 @@ def get_date_firma_mea():
         "valabilitate_implicita": "15 zile",
         "termeni_plata_impliciti": "5 zile de la emiterea facturii",
         "intocmit_de_implicit": "Echipa Nexus Industrial",
-        "tehnician_implicit": "Tehnician Nexus"
+        "tehnician_implicit": "Tehnician Nexus",
     }
 
 
@@ -254,10 +254,10 @@ def draw_header_footer(canvas, doc, titlu_document="RAPORT DE INTERVENȚIE TEHNI
 
 def creeaza_stiluri():
     styles = getSampleStyleSheet()
-    s_normal = ParagraphStyle('SNormal', parent=styles['Normal'], fontName=FONT_REG, fontSize=9, leading=13, textColor=colors.black)
-    s_bold = ParagraphStyle('SBold', parent=s_normal, fontName=FONT_BOLD)
-    s_small = ParagraphStyle('SSmall', parent=s_normal, fontSize=8.2, leading=11.5, textColor=colors.HexColor("#334155"))
-    s_sec_title = ParagraphStyle('SSecTitle', parent=s_normal, fontName=FONT_BOLD, fontSize=9.5, textColor=colors.HexColor("#334155"), spaceBefore=8, spaceAfter=2)
+    s_normal = ParagraphStyle("SNormal", parent=styles["Normal"], fontName=FONT_REG, fontSize=9, leading=13, textColor=colors.black)
+    s_bold = ParagraphStyle("SBold", parent=s_normal, fontName=FONT_BOLD)
+    s_small = ParagraphStyle("SSmall", parent=s_normal, fontSize=8.2, leading=11.5, textColor=colors.HexColor("#334155"))
+    s_sec_title = ParagraphStyle("SSecTitle", parent=s_normal, fontName=FONT_BOLD, fontSize=9.5, textColor=colors.HexColor("#334155"), spaceBefore=8, spaceAfter=2)
     return s_normal, s_bold, s_small, s_sec_title
 
 
@@ -265,14 +265,14 @@ def formateaza_linii_cu_simbol(text):
     if not text:
         return "Nespecificat"
 
-    linii_brute = text.split('\n')
+    linii_brute = text.split("\n")
     linii_finale = []
 
     for l in linii_brute:
         l_curat = l.strip()
         if not l_curat:
             continue
-        parti = l_curat.split('#')
+        parti = l_curat.split("#")
         for p in parti:
             p_limpezit = p.strip()
             if p_limpezit:
@@ -293,10 +293,10 @@ def formateaza_adresa_pe_randuri(adresa: str) -> str:
         linii = [l.strip() for l in txt.splitlines() if l.strip()]
         return "<br/>".join(linii)
     txt = re.sub(
-        r',?\s*(?=(Ora[șs]\b|Loc\.|Localitatea\b|Strada\b|Str\.|Bd\.|Bdul\b|Calea\b|Sector\b|Cod\s*po[șs]tal\b))',
-        '<br/>',
+        r",?\s*(?=(Ora[șs]\b|Loc\.|Localitatea\b|Strada\b|Str\.|Bd\.|Bdul\b|Calea\b|Sector\b|Cod\s*po[șs]tal\b))",
+        "<br/>",
         txt,
-        flags=re.IGNORECASE
+        flags=re.IGNORECASE,
     )
     linii = [l.strip() for l in txt.split("<br/>") if l.strip()]
     return "<br/>".join(linii)
@@ -306,7 +306,7 @@ def formateaza_termeni_plata_pe_randuri(termeni: str) -> str:
     """Împarte termenii de plată pe rânduri separate (după virgulă, ; sau Enter)."""
     if not termeni:
         return ""
-    parti = [p.strip() for p in re.split(r'[\n;,]+', str(termeni)) if p.strip()]
+    parti = [p.strip() for p in re.split(r"[\n;,]+", str(termeni)) if p.strip()]
     if len(parti) <= 1:
         return str(termeni).strip()
     return "<br/>" + "<br/>".join([f"• {p}" for p in parti])
@@ -337,6 +337,62 @@ def _parse_km_pdf(val) -> float:
         return 0.0
 
 
+def _curata_camp_pdf(data: dict, chei: tuple[str, ...]) -> str:
+    if not isinstance(data, dict):
+        return ""
+    for k in chei:
+        val = data.get(k)
+        if val is None:
+            continue
+        if isinstance(val, (list, tuple)):
+            parti = [str(x).strip() for x in val if str(x).strip()]
+            if parti:
+                return ", ".join(parti)
+            continue
+        txt = str(val).strip()
+        if txt and txt.lower() not in ("none", "null", "nan", "n/a", "-"):
+            return txt
+    return ""
+
+
+def _extrage_cod_eroare_pdf(data: dict) -> str:
+    if not isinstance(data, dict):
+        return "N/A"
+
+    raw = data.get("cod_eroare")
+    if raw is None or str(raw).strip() == "":
+        for alt in ("coduri_eroare", "cod_eroare_text", "eroare", "cod_defect"):
+            if data.get(alt) not in (None, ""):
+                raw = data.get(alt)
+                break
+
+    if raw is None:
+        return "N/A"
+
+    if isinstance(raw, (list, tuple)):
+        items = [str(x).strip() for x in raw if str(x).strip()]
+        return ", ".join(items) if items else "N/A"
+
+    txt = str(raw).strip()
+    if not txt or txt.lower() in ("none", "null", "nan"):
+        return "N/A"
+
+    if txt.startswith("[") or txt.startswith("{"):
+        try:
+            parsed = json.loads(txt)
+            if isinstance(parsed, list):
+                items = [
+                    str(x.get("cod") or x.get("cod_eroare") or x).strip() if isinstance(x, dict) else str(x).strip()
+                    for x in parsed
+                ]
+                items = [i for i in items if i]
+                return ", ".join(items) if items else "N/A"
+        except Exception:
+            pass
+
+    return txt
+
+
 # ------------------------------------------------------------------------------
 # 1. RAPORT INTERVENȚIE TEHNICĂ (STANDARD / MECANIC)
 # ------------------------------------------------------------------------------
@@ -351,7 +407,7 @@ def genereaza_pdf(data):
         setari=setari,
         titlu_dreapta="RAPORT DE INTERVENȚIE",
         nr_text=f"#{data.get('id', '')}",
-        data_text=str(data.get('data', ''))[:10],
+        data_text=str(data.get("data", ""))[:10],
         s_normal=s_normal,
         s_bold=s_bold,
         s_small=s_small,
@@ -359,7 +415,7 @@ def genereaza_pdf(data):
     ))
     elements.append(Spacer(1, 8))
 
-    durata_min = int(data.get('durata') or 0)
+    durata_min = int(data.get("durata") or 0)
     ore = durata_min // 60
     minute = durata_min % 60
     durata_formatata = f"{ore:02d}:{minute:02d} (ore:minute)"
@@ -389,24 +445,42 @@ def genereaza_pdf(data):
 
     loc_txt_pdf = f"Locație mașină: <b>{locatie_masina}</b>" if locatie_masina else "Locație mașină: Nespecificată"
 
-    subansamblu_txt = str(data.get('subansamblu') or '').strip()
-    echipament_lbl = f"{data.get('masina', '')} ({subansamblu_txt})" if subansamblu_txt else f"{data.get('masina', '')}"
+    subansamblu_txt = str(data.get("subansamblu") or "").strip()
+    masina_txt = _curata_camp_pdf(data, ("masina", "denumire_masina", "utilaj"))
+    echipament_lbl = f"{masina_txt} ({subansamblu_txt})" if (masina_txt and subansamblu_txt) else masina_txt
+
+    tip_echip = _curata_camp_pdf(data, ("tip_masina", "utilaj_tip", "tip", "model", "producator_model"))
+    serie_echip = _curata_camp_pdf(data, ("serie", "serie_fabricatie", "utilaj_serie", "nr_serie"))
+    an_echip = _curata_camp_pdf(data, ("an_fabricatie", "an", "utilaj_an"))
+
+    parti_identificare = []
+    if tip_echip:
+        parti_identificare.append(f"Tip: <b>{tip_echip}</b>")
+    if serie_echip:
+        parti_identificare.append(f"Serie: <b>{serie_echip}</b>")
+    if an_echip:
+        parti_identificare.append(f"An fabr.: <b>{an_echip}</b>")
+    identificare_txt = " | ".join(parti_identificare) if parti_identificare else "Tip/Serie/An: Nespecificate"
+
+    cod_eroare_txt = _extrage_cod_eroare_pdf(data)
 
     detalii_data = [
         [Paragraph("<b>DETALII CLIENT</b>", s_bold), Paragraph("<b>DETALII ECHIPAMENT</b>", s_bold)],
         [Paragraph(f"Client: {data.get('client') or 'Nespecificat'}", s_normal),
-         Paragraph(f"Echipament: {echipament_lbl}", s_normal)],
+         Paragraph(f"Echipament: {echipament_lbl or 'Nespecificat'}", s_normal)],
         [Paragraph(f"Durată: <b>{durata_formatata}</b>", s_normal),
+         Paragraph(identificare_txt, s_normal)],
+        [Paragraph(f"Cod Eroare: <b>{cod_eroare_txt}</b>", s_normal),
          Paragraph(f"{loc_txt_pdf} | {km_txt_pdf}", s_normal)],
-        [Paragraph(f"Cod Eroare: {data.get('cod_eroare', 'N/A')}", s_normal),
-         Paragraph(f"<b>Stare Finală: {data.get('stare_finala', '')}</b>", s_normal)]
+        [Paragraph("", s_normal),
+         Paragraph(f"<b>Stare Finală: {data.get('stare_finala', '')}</b>", s_normal)],
     ]
     t_detalii = Table(detalii_data, colWidths=[265, 270])
     t_detalii.setStyle(TableStyle([
-        ('BACKGROUND', (0,0), (-1,-1), colors.HexColor("#F1F5F9")),
-        ('TOPPADDING', (0,0), (-1,-1), 3),
-        ('BOTTOMPADDING', (0,0), (-1,-1), 3),
-        ('LEFTPADDING', (0,0), (-1,-1), 6),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F1F5F9")),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
     ]))
     elements.append(t_detalii)
     elements.append(Spacer(1, 6))
@@ -417,24 +491,23 @@ def genereaza_pdf(data):
         elements.append(Paragraph(text_formatat, s_normal))
         elements.append(Spacer(1, 4))
 
-    titlu_baza = data.get('titlu') or "Intervenție tehnică"
-    tip_interv = data.get('tip_interventie') or ""
+    titlu_baza = data.get("titlu") or "Intervenție tehnică"
+    tip_interv = data.get("tip_interventie") or ""
     titlu_complet = f"{titlu_baza} - {tip_interv}" if tip_interv else titlu_baza
     adauga_sectiune("Titlu Lucrare", titlu_complet)
 
-    simptom_text = formateaza_linii_cu_simbol(data.get('simptom'))
-    defect_text = formateaza_linii_cu_simbol(data.get('defect'))
+    simptom_text = formateaza_linii_cu_simbol(data.get("simptom"))
+    defect_text = formateaza_linii_cu_simbol(data.get("defect"))
     simptom_defect_separat = f"<b>Simptom inițial:</b><br/>{simptom_text}<br/><br/><b>Defect constatat:</b><br/>{defect_text}"
     adauga_sectiune("Simptom Inițial / Defect", simptom_defect_separat)
 
-    solutie_text = formateaza_linii_cu_simbol(data.get('solutie'))
-    solutie_formatata = f"<b>Lucrări executate:</b><br/>{solutie_text}"
-    adauga_sectiune("Soluție / Lucrări Executate", solutie_formatata)
+    solutie_text = formateaza_linii_cu_simbol(data.get("solutie"))
+    adauga_sectiune("Activități efectuate", solutie_text)
 
     elements.append(Paragraph("TABEL PIESE (UTILIZATE / ÎNLOCUITE / NECESARE / COMANDAT)", s_sec_title))
     elements.append(HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#94A3B8"), spaceAfter=4))
 
-    piese_list = data.get('piese_json', [])
+    piese_list = data.get("piese_json", [])
     if isinstance(piese_list, str):
         try:
             piese_list = json.loads(piese_list)
@@ -445,36 +518,36 @@ def genereaza_pdf(data):
     if piese_list:
         for p in piese_list:
             p_rows.append([
-                Paragraph(str(p.get('piesa', p.get('Piesa', ''))), s_normal),
-                Paragraph(str(p.get('cantitate', p.get('Cantitate', 1))), s_normal),
-                Paragraph(str(p.get('tip', p.get('Tip', ''))), s_normal)
+                Paragraph(str(p.get("piesa", p.get("Piesa", ""))), s_normal),
+                Paragraph(str(p.get("cantitate", p.get("Cantitate", 1))), s_normal),
+                Paragraph(str(p.get("tip", p.get("Tip", ""))), s_normal),
             ])
     else:
         p_rows.append([Paragraph("Nicio piesă înregistrată", s_normal), "", ""])
 
     t_piese = Table(p_rows, colWidths=[295, 100, 140])
     t_piese.setStyle(TableStyle([
-        ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor("#CBD5E1")),
-        ('BACKGROUND', (0,0), (-1,0), colors.HexColor("#F8FAFC")),
-        ('PADDING', (0,0), (-1,-1), 4),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F8FAFC")),
+        ("PADDING", (0, 0), (-1, -1), 4),
     ]))
     elements.append(t_piese)
     elements.append(Spacer(1, 6))
 
-    if data.get('optimizari'):
-        adauga_sectiune("Recomandări Tehnice & Siguranță", formateaza_linii_cu_simbol(data.get('optimizari')))
+    if data.get("optimizari"):
+        adauga_sectiune("Recomandări Tehnice & Siguranță", formateaza_linii_cu_simbol(data.get("optimizari")))
 
     elements.append(Spacer(1, 14))
     elements.append(HRFlowable(width="100%", thickness=0.8, color=colors.HexColor("#CBD5E1"), spaceAfter=6))
-    tehnician_def = setari.get('tehnician_implicit') or 'Tehnician Nexus'
+    tehnician_def = setari.get("tehnician_implicit") or "Tehnician Nexus"
     semnaturi_data = [
-        [Paragraph("<b>EFECTUAT DE (TEHNICIAN)</b>", ParagraphStyle('C', parent=s_bold, alignment=TA_CENTER)),
-         Paragraph("<b>VERIFICAT / RECEPȚIONAT DE</b>", ParagraphStyle('C', parent=s_bold, alignment=TA_CENTER))],
-        [Paragraph(f"Nume: {data.get('tehnician') or tehnician_def}", ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER)),
-         Paragraph(f"Nume: {data.get('verificator') or 'Client'}", ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER))],
+        [Paragraph("<b>EFECTUAT DE (TEHNICIAN)</b>", ParagraphStyle("C", parent=s_bold, alignment=TA_CENTER)),
+         Paragraph("<b>VERIFICAT / RECEPȚIONAT DE</b>", ParagraphStyle("C", parent=s_bold, alignment=TA_CENTER))],
+        [Paragraph(f"Nume: {data.get('tehnician') or tehnician_def}", ParagraphStyle("C", parent=s_normal, alignment=TA_CENTER)),
+         Paragraph(f"Nume: {data.get('verificator') or 'Client'}", ParagraphStyle("C", parent=s_normal, alignment=TA_CENTER))],
         [Spacer(1, 18), Spacer(1, 18)],
-        [Paragraph("Semnătură: ___________________", ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER)),
-         Paragraph("Semnătură: ___________________", ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER))]
+        [Paragraph("Semnătură: ___________________", ParagraphStyle("C", parent=s_normal, alignment=TA_CENTER)),
+         Paragraph("Semnătură: ___________________", ParagraphStyle("C", parent=s_normal, alignment=TA_CENTER))],
     ]
     t_semn = Table(semnaturi_data, colWidths=[265, 270])
     elements.append(t_semn)
@@ -482,7 +555,7 @@ def genereaza_pdf(data):
     doc.build(
         elements,
         onFirstPage=lambda c, d: draw_header_footer(c, d, "RAPORT DE INTERVENȚIE TEHNICĂ"),
-        onLaterPages=lambda c, d: draw_header_footer(c, d, "RAPORT DE INTERVENȚIE TEHNICĂ")
+        onLaterPages=lambda c, d: draw_header_footer(c, d, "RAPORT DE INTERVENȚIE TEHNICĂ"),
     )
     buffer.seek(0)
     return buffer.getvalue()
@@ -502,7 +575,7 @@ def genereaza_pdf_electronic(data):
         setari=setari,
         titlu_dreapta="RAPORT ELECTRONICĂ",
         nr_text=f"#{data.get('id', '')}",
-        data_text=str(data.get('data', ''))[:10],
+        data_text=str(data.get("data", ""))[:10],
         s_normal=s_normal,
         s_bold=s_bold,
         s_small=s_small,
@@ -510,68 +583,71 @@ def genereaza_pdf_electronic(data):
     ))
     elements.append(Spacer(1, 8))
 
+    cod_eroare_txt = _extrage_cod_eroare_pdf(data)
+
     detalii_data = [
         [Paragraph("<b>DETALII CLIENT</b>", s_bold), Paragraph("<b>DETALII SUBANSAMBLU / ECHIPAMENT</b>", s_bold)],
         [Paragraph(f"Client: {data.get('client') or 'Nespecificat'}", s_normal),
          Paragraph(f"Mașină: {data.get('masina', 'General / Fără mașină')}", s_normal)],
-        ["", Paragraph(f"Piesă / Modul: {data.get('piesa_subansamblu', '')}", s_normal)],
-        ["", Paragraph(f"<b>Stare Finală: {data.get('stare_finala', '')}</b>", s_normal)]
+        [Paragraph(f"Cod Eroare: <b>{cod_eroare_txt}</b>", s_normal),
+         Paragraph(f"Piesă / Modul: {data.get('piesa_subansamblu', '')}", s_normal)],
+        ["", Paragraph(f"<b>Stare Finală: {data.get('stare_finala', '')}</b>", s_normal)],
     ]
     t_detalii = Table(detalii_data, colWidths=[265, 270])
     t_detalii.setStyle(TableStyle([
-        ('BACKGROUND', (0,0), (-1,-1), colors.HexColor("#F1F5F9")),
-        ('TOPPADDING', (0,0), (-1,-1), 3),
-        ('BOTTOMPADDING', (0,0), (-1,-1), 3),
-        ('LEFTPADDING', (0,0), (-1,-1), 6),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F1F5F9")),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
     ]))
     elements.append(t_detalii)
     elements.append(Spacer(1, 6))
 
     elements.append(Paragraph("DEFECT RECLAMAT", s_sec_title))
     elements.append(HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#94A3B8"), spaceAfter=4))
-    elements.append(Paragraph(formateaza_linii_cu_simbol(data.get('defect_reclamat')), s_normal))
+    elements.append(Paragraph(formateaza_linii_cu_simbol(data.get("defect_reclamat")), s_normal))
     elements.append(Spacer(1, 8))
 
     elements.append(Paragraph("COMPONENTE ELECTRONICE / ELEMENTE ÎNLOCUITE SAU REPARATE", s_sec_title))
     elements.append(HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#94A3B8"), spaceAfter=4))
 
     comp_rows = [[Paragraph("<b>Componentă / Cod & Parametri</b>", s_bold), Paragraph("<b>Stare Componentă</b>", s_bold)]]
-    comp_list = data.get('componente_json', [])
+    comp_list = data.get("componente_json", [])
     if comp_list:
         for comp in comp_list:
             comp_rows.append([
-                Paragraph(str(comp.get('Componenta / Cod / Parametri', '')), s_normal),
-                Paragraph(str(comp.get('Stare', 'Necesară')), s_normal)
+                Paragraph(str(comp.get("Componenta / Cod / Parametri", "")), s_normal),
+                Paragraph(str(comp.get("Stare", "Necesară")), s_normal),
             ])
     else:
         comp_rows.append([Paragraph("Nicio componentă înregistrată", s_normal), ""])
 
     t_comp = Table(comp_rows, colWidths=[385, 150])
     t_comp.setStyle(TableStyle([
-        ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor("#CBD5E1")),
-        ('BACKGROUND', (0,0), (-1,0), colors.HexColor("#F8FAFC")),
-        ('PADDING', (0,0), (-1,-1), 4),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F8FAFC")),
+        ("PADDING", (0, 0), (-1, -1), 4),
     ]))
     elements.append(t_comp)
 
     elements.append(Spacer(1, 18))
     elements.append(HRFlowable(width="100%", thickness=0.8, color=colors.HexColor("#CBD5E1"), spaceAfter=6))
-    tehnician_def = setari.get('tehnician_implicit') or 'Tehnician Nexus'
+    tehnician_def = setari.get("tehnician_implicit") or "Tehnician Nexus"
     semnaturi_data = [
-        [Paragraph("<b>EFECTUAT DE (TEHNICIAN ELECTRONICĂ)</b>", ParagraphStyle('C', parent=s_bold, alignment=TA_CENTER)),
-         Paragraph("<b>VERIFICAT / RECEPȚIONAT DE</b>", ParagraphStyle('C', parent=s_bold, alignment=TA_CENTER))],
-        [Paragraph(f"Nume: {data.get('tehnician') or tehnician_def}", ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER)),
-         Paragraph(f"Nume: {data.get('verificator') or 'Client'}", ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER))],
+        [Paragraph("<b>EFECTUAT DE (TEHNICIAN ELECTRONICĂ)</b>", ParagraphStyle("C", parent=s_bold, alignment=TA_CENTER)),
+         Paragraph("<b>VERIFICAT / RECEPȚIONAT DE</b>", ParagraphStyle("C", parent=s_bold, alignment=TA_CENTER))],
+        [Paragraph(f"Nume: {data.get('tehnician') or tehnician_def}", ParagraphStyle("C", parent=s_normal, alignment=TA_CENTER)),
+         Paragraph(f"Nume: {data.get('verificator') or 'Client'}", ParagraphStyle("C", parent=s_normal, alignment=TA_CENTER))],
         [Spacer(1, 18), Spacer(1, 18)],
-        [Paragraph("Semnătură: ___________________", ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER)),
-         Paragraph("Semnătură: ___________________", ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER))]
+        [Paragraph("Semnătură: ___________________", ParagraphStyle("C", parent=s_normal, alignment=TA_CENTER)),
+         Paragraph("Semnătură: ___________________", ParagraphStyle("C", parent=s_normal, alignment=TA_CENTER))],
     ]
     elements.append(Table(semnaturi_data, colWidths=[265, 270]))
 
     doc.build(
         elements,
         onFirstPage=lambda c, d: draw_header_footer(c, d, "RAPORT REPARAȚIE ELECTRONICĂ"),
-        onLaterPages=lambda c, d: draw_header_footer(c, d, "RAPORT REPARAȚIE ELECTRONICĂ")
+        onLaterPages=lambda c, d: draw_header_footer(c, d, "RAPORT REPARAȚIE ELECTRONICĂ"),
     )
     buffer.seek(0)
     return buffer.getvalue()
@@ -585,15 +661,15 @@ def genereaza_pdf_oferta(data):
     doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=30, leftMargin=30, topMargin=58, bottomMargin=35)
     elements = []
     s_normal, s_bold, s_small, s_sec_title = creeaza_stiluri()
-    s_client_compact = ParagraphStyle('SClientCompact', parent=s_normal, fontSize=9, leading=10.8, textColor=colors.black)
-    s_cond_title = ParagraphStyle('SCondTitle', parent=s_bold, fontSize=10, leading=12.5, textColor=colors.HexColor("#0F172A"))
-    s_cond_item = ParagraphStyle('SCondItem', parent=s_normal, fontSize=9.5, leading=13, textColor=colors.HexColor("#0F172A"))
+    s_client_compact = ParagraphStyle("SClientCompact", parent=s_normal, fontSize=9, leading=10.8, textColor=colors.black)
+    s_cond_title = ParagraphStyle("SCondTitle", parent=s_bold, fontSize=10, leading=12.5, textColor=colors.HexColor("#0F172A"))
+    s_cond_item = ParagraphStyle("SCondItem", parent=s_normal, fontSize=9.5, leading=13, textColor=colors.HexColor("#0F172A"))
     setari = get_date_firma_mea()
-    moneda = data.get('moneda', 'EUR')
-    este_revizuita = bool(data.get('este_revizuita', False))
+    moneda = data.get("moneda", "EUR")
+    este_revizuita = bool(data.get("este_revizuita", False))
 
     titlu_banner = "OFERTĂ DE PREȚ COMERCIALĂ (REVIZUITĂ)" if este_revizuita else "OFERTĂ DE PREȚ COMERCIALĂ"
-    nr_afisare = str(data.get('numar_oferta') or data.get('id') or '').strip()
+    nr_afisare = str(data.get("numar_oferta") or data.get("id") or "").strip()
     if nr_afisare:
         if este_revizuita:
             nr_afisare = f"#{nr_afisare.lstrip('#')} (REVIZUITĂ)"
@@ -608,7 +684,7 @@ def genereaza_pdf_oferta(data):
         setari=setari,
         titlu_dreapta=titlu_dreapta_oferta,
         nr_text=nr_afisare,
-        data_text=str(data.get('data', ''))[:10],
+        data_text=str(data.get("data", ""))[:10],
         s_normal=s_normal,
         s_bold=s_bold,
         s_small=s_small,
@@ -617,18 +693,18 @@ def genereaza_pdf_oferta(data):
 
     elements.append(Spacer(1, 8))
 
-    adresa_formatata = formateaza_adresa_pe_randuri(data.get('adresa_client', ''))
-    valabilitate_txt = str(data.get('valabilitate') or setari.get('valabilitate_implicita') or '15 zile')
+    adresa_formatata = formateaza_adresa_pe_randuri(data.get("adresa_client", ""))
+    valabilitate_txt = str(data.get("valabilitate") or setari.get("valabilitate_implicita") or "15 zile")
     termeni_plata_formatat = formateaza_termeni_plata_pe_randuri(
-        data.get('termeni_plata') or setari.get('termeni_plata_impliciti') or '5 zile de la emiterea facturii'
+        data.get("termeni_plata") or setari.get("termeni_plata_impliciti") or "5 zile de la emiterea facturii"
     )
-    curs_valutar_pdf = float(data.get('curs_valutar') or 0.0)
+    curs_valutar_pdf = float(data.get("curs_valutar") or 0.0)
     linie_curs = (
         f"<br/><b>Curs valutar BNR:</b> <b>1 EUR = {formateaza_numar_ro(curs_valutar_pdf)} RON</b>"
         if curs_valutar_pdf > 0 else ""
     )
 
-    reg_com_client = str(data.get('reg_com_client') or '').strip()
+    reg_com_client = str(data.get("reg_com_client") or "").strip()
     linie_reg_com = f"<br/>Nr. Reg. Com.: {reg_com_client}" if reg_com_client else ""
 
     box_client_html = (
@@ -649,28 +725,28 @@ def genereaza_pdf_oferta(data):
         [
             Paragraph(box_client_html, s_client_compact),
             "",
-            Paragraph(box_conditii_html, s_cond_item)
-        ]
+            Paragraph(box_conditii_html, s_cond_item),
+        ],
     ]
     t_detalii = Table(detalii_oferta, colWidths=[210, 92, 233])
     t_detalii.setStyle(TableStyle([
-        ('BACKGROUND', (0,0), (-1,-1), colors.HexColor("#F1F5F9")),
-        ('TOPPADDING', (0,0), (-1,-1), 6),
-        ('BOTTOMPADDING', (0,0), (-1,-1), 6),
-        ('LEFTPADDING', (0,0), (0,-1), 8),
-        ('LEFTPADDING', (2,0), (2,-1), 10),
-        ('RIGHTPADDING', (0,0), (-1,-1), 8),
-        ('VALIGN', (0,0), (-1,-1), 'TOP'),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F1F5F9")),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("LEFTPADDING", (0, 0), (0, -1), 8),
+        ("LEFTPADDING", (2, 0), (2, -1), 10),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
     ]))
     elements.append(t_detalii)
     elements.append(Spacer(1, 10))
 
-    in_atentia = str(data.get('in_atentia', '')).strip()
+    in_atentia = str(data.get("in_atentia", "")).strip()
     if in_atentia and in_atentia != "În atenția":
         elements.append(Paragraph(f"<b>{in_atentia}</b>", s_bold))
         elements.append(Spacer(1, 3))
 
-    formula_adresare = str(data.get('formula_adresare') or "Ca urmare a discuției anterioare, revenim cu următoarea ofertă de preț.").strip()
+    formula_adresare = str(data.get("formula_adresare") or "Ca urmare a discuției anterioare, revenim cu următoarea ofertă de preț.").strip()
     if formula_adresare:
         elements.append(Paragraph(formula_adresare.replace("\n", "<br/>"), s_normal))
         elements.append(Spacer(1, 8))
@@ -698,15 +774,15 @@ def genereaza_pdf_oferta(data):
     elements.append(Paragraph("DETALIERE ARTICOLE / SERVICII", s_sec_title))
     elements.append(HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#94A3B8"), spaceAfter=4))
 
-    articole = data.get('articole', [])
+    articole = data.get("articole", [])
     t_rows = [[
         Paragraph("<b>Nr.</b>", s_bold),
         Paragraph("<b>Denumire Articol / Serviciu</b>", s_bold),
         Paragraph("<b>UM</b>", s_bold),
         Paragraph("<b>Cant.</b>", s_bold),
-        Paragraph(f"<b>Preț Unitar<br/>({moneda})</b>", ParagraphStyle('R', parent=s_bold, alignment=TA_RIGHT)),
-        Paragraph(f"<b>Valoare<br/>({moneda})</b>", ParagraphStyle('R', parent=s_bold, alignment=TA_RIGHT)),
-        Paragraph("<b>Termen<br/>livrare</b>", ParagraphStyle('C', parent=s_bold, alignment=TA_CENTER))
+        Paragraph(f"<b>Preț Unitar<br/>({moneda})</b>", ParagraphStyle("R", parent=s_bold, alignment=TA_RIGHT)),
+        Paragraph(f"<b>Valoare<br/>({moneda})</b>", ParagraphStyle("R", parent=s_bold, alignment=TA_RIGHT)),
+        Paragraph("<b>Termen<br/>livrare</b>", ParagraphStyle("C", parent=s_bold, alignment=TA_CENTER)),
     ]]
 
     subtotal_brut = 0.0
@@ -765,7 +841,7 @@ def genereaza_pdf_oferta(data):
             Paragraph(formateaza_numar_ro(cant), s_normal),
             Paragraph(formateaza_numar_ro(pret), ParagraphStyle("R", parent=s_normal, alignment=TA_RIGHT)),
             Paragraph(formateaza_numar_ro(valoare_neta_linie), ParagraphStyle("R", parent=s_normal, alignment=TA_RIGHT)),
-            Paragraph(termen_livrare, ParagraphStyle("C", parent=s_normal, alignment=TA_CENTER))
+            Paragraph(termen_livrare, ParagraphStyle("C", parent=s_normal, alignment=TA_CENTER)),
         ])
 
     t_articole = Table(t_rows, colWidths=[28, 222, 35, 42, 72, 78, 58])
@@ -855,50 +931,35 @@ def genereaza_pdf_oferta(data):
     elements.append(t_totaluri)
     elements.append(Spacer(1, 10))
 
-    if data.get('observatii'):
+    if data.get("observatii"):
         elements.append(Paragraph("MENȚIUNI / OBSERVAȚII", s_sec_title))
         elements.append(HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#94A3B8"), spaceAfter=4))
-        linii_obs = [l.strip() for l in str(data.get('observatii')).split('\n') if l.strip()]
+        linii_obs = [l.strip() for l in str(data.get("observatii")).split("\n") if l.strip()]
         obs_formatat = "<br/>".join([l if l.startswith("-") or l.startswith("•") else f"- {l}" for l in linii_obs])
         elements.append(Paragraph(obs_formatat, s_normal))
 
-    intocmit_de_txt = str(data.get('intocmit_de') or setari.get('intocmit_de_implicit') or 'Echipa Nexus Industrial').strip()
-    acceptat_de_txt = str(data.get('acceptat_de') or '').strip()
-    reprez_beneficiar = acceptat_de_txt if acceptat_de_txt else str(data.get('client', ''))
+    intocmit_de_txt = str(data.get("intocmit_de") or setari.get("intocmit_de_implicit") or "Echipa Nexus Industrial").strip()
+    acceptat_de_txt = str(data.get("acceptat_de") or "").strip()
+    reprez_beneficiar = acceptat_de_txt if acceptat_de_txt else str(data.get("client", ""))
 
     elements.append(Spacer(1, 18))
     elements.append(HRFlowable(width="100%", thickness=0.8, color=colors.HexColor("#CBD5E1"), spaceAfter=6))
 
-    # ----------------semnatura client ---------------------
-
-    semnatura_emitent_png = data.get("semnatura_emitent_png")
-    if semnatura_emitent_png:
-        celula_semnatura_emitent = RLImage(io.BytesIO(semnatura_emitent_png), width=130, height=48)
-        rand_semnatura_linie = Paragraph("", ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER))
-    else:
-        celula_semnatura_emitent = Spacer(1, 16)
-        rand_semnatura_linie = Paragraph(
-            "Semnătură: ___________________",
-            ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER),
-        )
-
-    #-------------------------------------------------------
-
     semnaturi_data = [
-        [Paragraph("<b>ÎNTOCMIT / EMIS DE</b>", ParagraphStyle('C', parent=s_bold, alignment=TA_CENTER)),
-         Paragraph("<b>ACCEPTAT / BENEFICIAR</b>", ParagraphStyle('C', parent=s_bold, alignment=TA_CENTER))],
-        [Paragraph(f"Reprezentant: {intocmit_de_txt}", ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER)),
-         Paragraph(f"Reprezentant: {reprez_beneficiar}", ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER))],
+        [Paragraph("<b>ÎNTOCMIT / EMIS DE</b>", ParagraphStyle("C", parent=s_bold, alignment=TA_CENTER)),
+         Paragraph("<b>ACCEPTAT / BENEFICIAR</b>", ParagraphStyle("C", parent=s_bold, alignment=TA_CENTER))],
+        [Paragraph(f"Reprezentant: {intocmit_de_txt}", ParagraphStyle("C", parent=s_normal, alignment=TA_CENTER)),
+         Paragraph(f"Reprezentant: {reprez_beneficiar}", ParagraphStyle("C", parent=s_normal, alignment=TA_CENTER))],
         [Spacer(1, 16), Spacer(1, 16)],
-        [Paragraph("Semnătură: ___________________", ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER)),
-         Paragraph("Semnătură: ___________________", ParagraphStyle('C', parent=s_normal, alignment=TA_CENTER))]
+        [Paragraph("Semnătură: ___________________", ParagraphStyle("C", parent=s_normal, alignment=TA_CENTER)),
+         Paragraph("Semnătură: ___________________", ParagraphStyle("C", parent=s_normal, alignment=TA_CENTER))],
     ]
     elements.append(Table(semnaturi_data, colWidths=[265, 270]))
 
     doc.build(
         elements,
         onFirstPage=lambda c, d: draw_header_footer(c, d, titlu_banner, centreaza_titlu=True, font_size_titlu=10.5),
-        onLaterPages=lambda c, d: draw_header_footer(c, d, titlu_banner, centreaza_titlu=True, font_size_titlu=10.5)
+        onLaterPages=lambda c, d: draw_header_footer(c, d, titlu_banner, centreaza_titlu=True, font_size_titlu=10.5),
     )
     buffer.seek(0)
     return buffer.getvalue()
@@ -951,9 +1012,9 @@ def genereaza_pdf_mentenanta(data):
     doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=24, leftMargin=24, topMargin=58, bottomMargin=32)
     elements = []
     s_normal, s_bold, s_small, s_sec_title = creeaza_stiluri()
-    s_tbl = ParagraphStyle('SMentTbl', parent=s_normal, fontSize=7.6, leading=10)
-    s_tbl_bold = ParagraphStyle('SMentTblBold', parent=s_bold, fontSize=7.6, leading=10)
-    s_tbl_center = ParagraphStyle('SMentTblCenter', parent=s_tbl, alignment=TA_CENTER)
+    s_tbl = ParagraphStyle("SMentTbl", parent=s_normal, fontSize=7.6, leading=10)
+    s_tbl_bold = ParagraphStyle("SMentTblBold", parent=s_bold, fontSize=7.6, leading=10)
+    s_tbl_center = ParagraphStyle("SMentTblCenter", parent=s_tbl, alignment=TA_CENTER)
     setari = get_date_firma_mea()
 
     frecventa = str(data.get("frecventa") or "Lunară").strip()
@@ -972,7 +1033,7 @@ def genereaza_pdf_mentenanta(data):
         setari=setari,
         titlu_dreapta=titlu_dreapta,
         nr_text=nr_afisare,
-        data_text=str(data.get('data_interventie', ''))[:10],
+        data_text=str(data.get("data_interventie", ""))[:10],
         s_normal=s_normal,
         s_bold=s_bold,
         s_small=s_small,
@@ -980,39 +1041,39 @@ def genereaza_pdf_mentenanta(data):
     ))
     elements.append(Spacer(1, 6))
 
-    urmat_str = str(data.get('urmatoarea_revizie') or '-')[:10]
+    urmat_str = str(data.get("urmatoarea_revizie") or "-")[:10]
     id_rows = [
         [
             Paragraph(f"<b>Beneficiar / Client:</b> {data.get('firma_nume', '')}", s_tbl),
-            Paragraph(f"<b>Punct de Lucru / Oraș:</b> {data.get('punct_lucru', '')}", s_tbl)
+            Paragraph(f"<b>Punct de Lucru / Oraș:</b> {data.get('punct_lucru', '')}", s_tbl),
         ],
         [
             Paragraph(f"<b>Denumire Echipament:</b> {data.get('masina_nume', '')}", s_tbl),
-            Paragraph(f"<b>Producător / Model:</b> {data.get('producator_model', '')}", s_tbl)
+            Paragraph(f"<b>Producător / Model:</b> {data.get('producator_model', '')}", s_tbl),
         ],
         [
             Paragraph(f"<b>Serie Fabricație:</b> {data.get('serie_fabricatie', '')}", s_tbl),
-            Paragraph(f"<b>Nr. Inventar Intern:</b> {data.get('nr_inventar', '')}", s_tbl)
+            Paragraph(f"<b>Nr. Inventar Intern:</b> {data.get('nr_inventar', '')}", s_tbl),
         ],
         [
             Paragraph(f"<b>Ore Funcționare Utilaj:</b> {data.get('ore_functionare') or '-'} ore", s_tbl),
-            Paragraph(f"<b>Ore Cumulate / Următoarea Revizie:</b> {data.get('ore_cumulate') or '-'} | {urmat_str}", s_tbl)
+            Paragraph(f"<b>Ore Cumulate / Următoarea Revizie:</b> {data.get('ore_cumulate') or '-'} | {urmat_str}", s_tbl),
         ],
         [
             Paragraph(f"<b>Nivel Grilă Aplicabilă:</b> {data.get('nivel_grila', '')}", s_tbl),
-            Paragraph(f"<b>Stare Inițială:</b> {data.get('stare_initiala', '')}", s_tbl)
+            Paragraph(f"<b>Stare Inițială:</b> {data.get('stare_initiala', '')}", s_tbl),
         ],
         [
             Paragraph(f"<b>Stare Finală Utilaj:</b> <b>{data.get('stare_finala', '')}</b>", s_tbl),
-            Paragraph(f"<b>Tip Mentenanță:</b> <b>{frecventa}</b>", s_tbl)
-        ]
+            Paragraph(f"<b>Tip Mentenanță:</b> <b>{frecventa}</b>", s_tbl),
+        ],
     ]
     t_id = Table(id_rows, colWidths=[273.5, 273.5])
     t_id.setStyle(TableStyle([
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
-        ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
-        ('BACKGROUND', (0, 5), (-1, 5), colors.HexColor("#EEF2FF")),
-        ('PADDING', (0, 0), (-1, -1), 4),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+        ("BACKGROUND", (0, 5), (-1, 5), colors.HexColor("#EEF2FF")),
+        ("PADDING", (0, 0), (-1, -1), 4),
     ]))
     elements.append(t_id)
     elements.append(Spacer(1, 8))
@@ -1067,10 +1128,10 @@ def genereaza_pdf_mentenanta(data):
 
         t_ops = Table(ops_rows, colWidths=col_widths_ops, repeatRows=1)
         t_ops.setStyle(TableStyle([
-            ('GRID', (0, 0), (-1, -1), 0.45, colors.HexColor("#CBD5E1")),
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#E2E8F0")),
-            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-            ('PADDING', (0, 0), (-1, -1), 3),
+            ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#CBD5E1")),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E2E8F0")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("PADDING", (0, 0), (-1, -1), 3),
         ]))
         elements.append(t_ops)
         elements.append(Spacer(1, 6))
@@ -1092,7 +1153,7 @@ def genereaza_pdf_mentenanta(data):
         "hidraulic",
         "pneumatic",
         "vacuum",
-        "auxiliare"
+        "auxiliare",
     ]
 
     for s_key in ordine_chei:
@@ -1108,8 +1169,8 @@ def genereaza_pdf_mentenanta(data):
         randuri = sec_data.get("randuri", [])
         tbl_rows = [[
             Paragraph("<b>Specificație Operațiune</b>", s_tbl_bold),
-            Paragraph("<b>Conformitate</b>", ParagraphStyle('CC', parent=s_tbl_bold, alignment=TA_CENTER)),
-            Paragraph("<b>Observații / Valori Măsurate</b>", s_tbl_bold)
+            Paragraph("<b>Conformitate</b>", ParagraphStyle("CC", parent=s_tbl_bold, alignment=TA_CENTER)),
+            Paragraph("<b>Observații / Valori Măsurate</b>", s_tbl_bold),
         ]]
 
         for r in randuri:
@@ -1124,15 +1185,15 @@ def genereaza_pdf_mentenanta(data):
             tbl_rows.append([
                 Paragraph(str(r.get("Operațiune", "")), s_tbl),
                 Paragraph(conf_html, s_tbl_center),
-                Paragraph(str(r.get("Observații / Valori Măsurate", "") or ""), s_tbl)
+                Paragraph(str(r.get("Observații / Valori Măsurate", "") or ""), s_tbl),
             ])
 
         t_sec = Table(tbl_rows, colWidths=[288, 115, 144], repeatRows=1)
         t_sec.setStyle(TableStyle([
-            ('GRID', (0, 0), (-1, -1), 0.45, colors.HexColor("#CBD5E1")),
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#E2E8F0")),
-            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-            ('PADDING', (0, 0), (-1, -1), 3.5),
+            ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#CBD5E1")),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E2E8F0")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("PADDING", (0, 0), (-1, -1), 3.5),
         ]))
         elements.append(t_sec)
 
@@ -1151,38 +1212,38 @@ def genereaza_pdf_mentenanta(data):
         recomandari_iiot.replace("\n", "<br/>") if recomandari_iiot else "Fără recomandări suplimentare.", s_normal))
     elements.append(Spacer(1, 14))
 
-    tehnician_def = setari.get('tehnician_implicit') or 'Tehnician Nexus'
-    nume_beneficiar = str(data.get('verificator') or 'Client').strip()
-    functie_ben = str(data.get('functie_verificator') or '').strip()
+    tehnician_def = setari.get("tehnician_implicit") or "Tehnician Nexus"
+    nume_beneficiar = str(data.get("verificator") or "Client").strip()
+    functie_ben = str(data.get("functie_verificator") or "").strip()
     linie_functie = f"<br/>Funcție: {functie_ben}" if functie_ben else ""
 
     semnaturi_data = [
         [
-            Paragraph("<b>PRESTATOR (INGINER / TEHNICIAN SERVICE)</b>", ParagraphStyle('C1', parent=s_tbl_bold, alignment=TA_CENTER)),
-            Paragraph("<b>BENEFICIAR / CLIENT (VERIFICAT & RECEPȚIONAT)</b>", ParagraphStyle('C2', parent=s_tbl_bold, alignment=TA_CENTER))
+            Paragraph("<b>PRESTATOR (INGINER / TEHNICIAN SERVICE)</b>", ParagraphStyle("C1", parent=s_tbl_bold, alignment=TA_CENTER)),
+            Paragraph("<b>BENEFICIAR / CLIENT (VERIFICAT & RECEPȚIONAT)</b>", ParagraphStyle("C2", parent=s_tbl_bold, alignment=TA_CENTER)),
         ],
         [
-            Paragraph(f"Nume & Prenume: {data.get('tehnician') or tehnician_def}", ParagraphStyle('C3', parent=s_tbl, alignment=TA_CENTER)),
-            Paragraph(f"Nume & Prenume: {nume_beneficiar}{linie_functie}", ParagraphStyle('C4', parent=s_tbl, alignment=TA_CENTER))
+            Paragraph(f"Nume & Prenume: {data.get('tehnician') or tehnician_def}", ParagraphStyle("C3", parent=s_tbl, alignment=TA_CENTER)),
+            Paragraph(f"Nume & Prenume: {nume_beneficiar}{linie_functie}", ParagraphStyle("C4", parent=s_tbl, alignment=TA_CENTER)),
         ],
         [Spacer(1, 16), Spacer(1, 16)],
         [
-            Paragraph("Semnătură: ___________________________", ParagraphStyle('C5', parent=s_tbl, alignment=TA_CENTER)),
-            Paragraph("Semnătură: ___________________________", ParagraphStyle('C6', parent=s_tbl, alignment=TA_CENTER))
-        ]
+            Paragraph("Semnătură: ___________________________", ParagraphStyle("C5", parent=s_tbl, alignment=TA_CENTER)),
+            Paragraph("Semnătură: ___________________________", ParagraphStyle("C6", parent=s_tbl, alignment=TA_CENTER)),
+        ],
     ]
     t_semn = Table(semnaturi_data, colWidths=[273.5, 273.5])
     t_semn.setStyle(TableStyle([
-        ('BOX', (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
-        ('LINEBEFORE', (1, 0), (1, -1), 0.5, colors.HexColor("#CBD5E1")),
-        ('PADDING', (0, 0), (-1, -1), 4),
+        ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+        ("LINEBEFORE", (1, 0), (1, -1), 0.5, colors.HexColor("#CBD5E1")),
+        ("PADDING", (0, 0), (-1, -1), 4),
     ]))
     elements.append(t_semn)
 
     doc.build(
         elements,
         onFirstPage=lambda c, d: draw_header_footer(c, d, titlu_banner, centreaza_titlu=True, font_size_titlu=10.5),
-        onLaterPages=lambda c, d: draw_header_footer(c, d, titlu_banner, centreaza_titlu=True, font_size_titlu=10.5)
+        onLaterPages=lambda c, d: draw_header_footer(c, d, titlu_banner, centreaza_titlu=True, font_size_titlu=10.5),
     )
     buffer.seek(0)
     return buffer.getvalue()

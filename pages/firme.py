@@ -75,9 +75,11 @@ def _construieste_df_firme(rows_tuple: tuple[tuple[Any, ...], ...]) -> pd.DataFr
             "Contact": r[4],
             "Telefon": r[5],
             "Email": r[6],
-            "Adaos (%)": r[7],
-            "Km dus-întors": r[8],
-            "Adresă": r[9],
+            "Bancă": r[7],
+            "IBAN / Cont": r[8],
+            "Adaos (%)": r[9],
+            "Km dus-întors": r[10],
+            "Adresă": r[11],
         }
         for r in rows_tuple
     ]
@@ -99,6 +101,8 @@ def _filtreaza_firme(rows: list[dict[str, Any]], cautare: str) -> list[dict[str,
             or q in str(f.get("reg_com") or "").lower()
             or q in str(contact).lower()
             or q in str(f.get("adresa") or "").lower()
+            or q in str(f.get("banca") or "").lower()
+            or q in str(f.get("cont") or "").lower()
         ):
             rezultat.append(f)
     return rezultat
@@ -139,6 +143,12 @@ def _render_sectiune_firme() -> None:
         with c5:
             telefon = st.text_input("Telefon", placeholder="07xx...")
 
+        c_banca, c_cont = st.columns([1.5, 2.5])
+        with c_banca:
+            banca = st.text_input("Bancă", placeholder="ex: Banca Transilvania")
+        with c_cont:
+            cont = st.text_input("IBAN / Cont", placeholder="ex: ROxxBTRL...")
+
         c6, c7 = st.columns([1.5, 2.5])
         with c6:
             email = st.text_input("Email", placeholder="contact@firma.ro")
@@ -154,6 +164,8 @@ def _render_sectiune_firme() -> None:
                     "cui": cui.strip(),
                     "reg_com": reg_com.strip(),
                     "adresa": adresa.strip(),
+                    "banca": banca.strip(),
+                    "cont": cont.strip(),
                     "persoana_contact": persoana_contact.strip(),
                     "telefon": telefon.strip(),
                     "email": email.strip(),
@@ -167,6 +179,7 @@ def _render_sectiune_firme() -> None:
                         FirmeRepository.upsert(payload)
                     _construieste_df_firme.clear()
                     _seteaza_mesaj("success", f"✅ Firma **{nume_firma.strip()}** a fost salvată.")
+                    st.rerun()
                 except (ValueError, RuntimeError) as exc:
                     st.error(f"⚠️ {exc}")
 
@@ -181,8 +194,8 @@ def _render_sectiune_firme() -> None:
         return
 
     cautare_f = st.text_input(
-        "🔎 Caută firmă",
-        placeholder="nume, CUI, Reg. Com., contact, adresă...",
+        "🔍 Caută firmă",
+        placeholder="nume, CUI, Reg. Com., contact, adresă, bancă, IBAN...",
         key="nomenclator_cauta_firma",
     )
     firme_filtrate = _filtreaza_firme(toate_firmele, cautare_f)
@@ -200,6 +213,8 @@ def _render_sectiune_firme() -> None:
             str(f.get("persoana_contact") or f.get("nume_persoana") or f.get("contact") or ""),
             str(f.get("telefon") or ""),
             str(f.get("email") or ""),
+            str(f.get("banca") or ""),
+            str(f.get("cont") or ""),
             _val_float(f.get("adaos_comercial"), 0.0),
             _val_float(f.get("distanta_km"), 0.0),
             str(f.get("adresa") or ""),
@@ -209,12 +224,95 @@ def _render_sectiune_firme() -> None:
     df_f = _construieste_df_firme(rows_tuple)
     st.dataframe(df_f, hide_index=True, width="stretch")
 
-    mapa_sterge_firme = {
+    mapa_firme = {
         f"#{_val_int(f.get('id'))} - {f.get('nume_firma')}": f
         for f in firme_filtrate
         if _val_int(f.get("id")) > 0
     }
-    if mapa_sterge_firme:
+
+    if mapa_firme:
+        with st.expander("✏️ Modifică o Firmă", expanded=False):
+            sel_edit_lbl = st.selectbox(
+                "Selectează firma de modificat",
+                options=list(mapa_firme.keys()),
+                key="sel_edit_firma_nomenclator",
+            )
+            firma_ed = mapa_firme[sel_edit_lbl]
+            fid_ed = _val_int(firma_ed.get("id"))
+
+            with st.form(f"form_edit_firma_{fid_ed}"):
+                e1, e2, e3 = st.columns([2.2, 1.0, 1.1])
+                with e1:
+                    ed_nume = st.text_input("Denumire Firmă *", value=str(firma_ed.get("nume_firma") or ""))
+                with e2:
+                    ed_cui = st.text_input("CUI / CIF", value=str(firma_ed.get("cui") or ""))
+                with e3:
+                    ed_reg_com = st.text_input("Nr. Reg. Com.", value=str(firma_ed.get("reg_com") or ""))
+
+                e_adaos, e_dist, e4, e5 = st.columns([0.9, 1.1, 1.2, 1.2])
+                with e_adaos:
+                    ed_adaos = st.number_input(
+                        "Adaos comercial (%)",
+                        min_value=0.0,
+                        max_value=500.0,
+                        value=_val_float(firma_ed.get("adaos_comercial"), adaos_setari),
+                        step=1.0,
+                    )
+                with e_dist:
+                    ed_dist = st.number_input(
+                        "Km dus-întors",
+                        min_value=0.0,
+                        max_value=20000.0,
+                        value=_val_float(firma_ed.get("distanta_km"), 0.0),
+                        step=1.0,
+                    )
+                with e4:
+                    ed_contact = st.text_input(
+                        "Persoană contact",
+                        value=str(firma_ed.get("persoana_contact") or firma_ed.get("nume_persoana") or ""),
+                    )
+                with e5:
+                    ed_tel = st.text_input("Telefon", value=str(firma_ed.get("telefon") or ""))
+
+                e_banca, e_cont = st.columns([1.5, 2.5])
+                with e_banca:
+                    ed_banca = st.text_input("Bancă", value=str(firma_ed.get("banca") or ""))
+                with e_cont:
+                    ed_cont = st.text_input("IBAN / Cont", value=str(firma_ed.get("cont") or ""))
+
+                e6, e7 = st.columns([1.5, 2.5])
+                with e6:
+                    ed_email = st.text_input("Email", value=str(firma_ed.get("email") or ""))
+                with e7:
+                    ed_adresa = st.text_input("Adresă", value=str(firma_ed.get("adresa") or ""))
+
+                if st.form_submit_button("💾 Salvează Modificările", type="primary"):
+                    if not ed_nume.strip():
+                        st.error("⚠️ Completează denumirea firmei.")
+                    else:
+                        try:
+                            FirmeRepository.update(
+                                fid_ed,
+                                {
+                                    "nume_firma": ed_nume.strip(),
+                                    "cui": ed_cui.strip(),
+                                    "reg_com": ed_reg_com.strip(),
+                                    "adresa": ed_adresa.strip(),
+                                    "banca": ed_banca.strip(),
+                                    "cont": ed_cont.strip(),
+                                    "persoana_contact": ed_contact.strip(),
+                                    "telefon": ed_tel.strip(),
+                                    "email": ed_email.strip(),
+                                    "adaos_comercial": _val_float(ed_adaos, adaos_setari),
+                                    "distanta_km": _val_float(ed_dist, 0.0),
+                                },
+                            )
+                            _construieste_df_firme.clear()
+                            _seteaza_mesaj("success", f"✅ Firma **{ed_nume.strip()}** a fost actualizată.")
+                            st.rerun()
+                        except (ValueError, RuntimeError) as exc:
+                            st.error(f"⚠️ {exc}")
+
         with st.expander("🗑️ Șterge o Firmă", expanded=False):
             st.caption(
                 "Atenție: șterge firma din nomenclator. Dacă firma are mașini sau alte înregistrări legate "
@@ -222,7 +320,7 @@ def _render_sectiune_firme() -> None:
             )
             sel_firma_lbl = st.selectbox(
                 "Selectează firma de șters",
-                options=list(mapa_sterge_firme.keys()),
+                options=list(mapa_firme.keys()),
                 key="sel_sterge_firma_nomenclator",
             )
             confirma_stergere = st.checkbox(
@@ -234,7 +332,7 @@ def _render_sectiune_firme() -> None:
                 if not confirma_stergere:
                     st.warning("⚠️ Bifează confirmarea înainte de ștergere.")
                 else:
-                    firma_obj = mapa_sterge_firme[sel_firma_lbl]
+                    firma_obj = mapa_firme[sel_firma_lbl]
                     fid = _val_int(firma_obj.get("id"))
                     f_nume = str(firma_obj.get("nume_firma") or f"#{fid}")
                     try:
@@ -362,6 +460,7 @@ def _render_sectiune_furnizori() -> None:
                     })
                     _construieste_df_furnizori.clear()
                     _seteaza_mesaj("success", f"✅ Furnizorul **{nume_furn.strip()}** a fost salvat.")
+                    st.rerun()
                 except Exception as exc:
                     st.error(f"⚠️ Nu s-a putut salva furnizorul: {exc}")
 
@@ -378,7 +477,7 @@ def _render_sectiune_furnizori() -> None:
     fc1, fc2 = st.columns([3.0, 1.2], vertical_alignment="bottom")
     with fc1:
         cautare_fn = st.text_input(
-            "🔎 Caută furnizor",
+            "🔍 Caută furnizor",
             placeholder="denumire, email, contact, observații...",
             key="nomenclator_cauta_furnizor",
         )
@@ -462,18 +561,21 @@ def _render_sectiune_furnizori() -> None:
                 b1, b2 = st.columns([2, 1])
                 if b1.form_submit_button("💾 Salvează Modificările", type="primary"):
                     try:
-                        FurnizoriRepository.update(fn_id, {
-                            "nume_furnizor": ed_nume,
-                            "cui": ed_cui,
-                            "persoana_contact": ed_contact,
-                            "telefon": ed_tel,
-                            "email": ed_email,
-                            "site_web": ed_site,
-                            "termen_plata_zile": _val_int(ed_termen, 0),
-                            "moneda_preferata": ed_mon,
-                            "observatii": ed_obs,
-                            "activ": bool(ed_activ),
-                        })
+                        FurnizoriRepository.update(
+                            fn_id,
+                            {
+                                "nume_furnizor": ed_nume,
+                                "cui": ed_cui,
+                                "persoana_contact": ed_contact,
+                                "telefon": ed_tel,
+                                "email": ed_email,
+                                "site_web": ed_site,
+                                "termen_plata_zile": _val_int(ed_termen, 0),
+                                "moneda_preferata": ed_mon,
+                                "observatii": ed_obs,
+                                "activ": bool(ed_activ),
+                            },
+                        )
                         _construieste_df_furnizori.clear()
                         _seteaza_mesaj("success", "✅ Furnizorul a fost actualizat.")
                         st.rerun()
