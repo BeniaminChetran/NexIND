@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime
@@ -145,8 +146,8 @@ def _cauta_docs_pentru_raport(
     for doc in docs:
         if any(q in str(doc.get(camp) or "").lower() for camp in campuri_cautare):
             potrivite.append(doc)
-            if len(potrivite) >= limita:
-                break
+        if len(potrivite) >= limita:
+            break
     return potrivite, None
 
 
@@ -171,12 +172,17 @@ def _actualizeaza_raport_in_db(rid: int, payload: dict[str, Any]) -> None:
                     payload.get("subansamblu"),
                     payload.get("defect"),
                     payload.get("cod_eroare"),
-                    json.dumps(payload.get("piese_valide") or payload.get("piese_json") or [], ensure_ascii=False),
+                    json.dumps(
+                        payload.get("piese_valide") or payload.get("piese_json") or [],
+                        ensure_ascii=False,
+                    ),
                     payload.get("titlu_lucrare") or payload.get("titlu"),
                     payload.get("simptom"),
                     payload.get("solutie"),
                     payload.get("stare_fin") or payload.get("stare_finala"),
-                    payload.get("durata_min") if payload.get("durata_min") is not None else payload.get("durata"),
+                    payload.get("durata_min")
+                    if payload.get("durata_min") is not None
+                    else payload.get("durata"),
                     payload.get("optimizari"),
                     payload.get("tehnician_nume") or payload.get("tehnician"),
                     payload.get("verificator_nume") or payload.get("verificator"),
@@ -206,7 +212,77 @@ def _sterge_raport_callback(rid: int, selectbox_key: str) -> None:
         st.session_state.pop(f"hist_pdf_cache_{rid}", None)
         st.session_state["hist_flash_msg"] = ("success", f"Raportul #{rid} a fost șters cu succes!")
     except Exception as exc:
-        st.session_state["hist_flash_msg"] = ("error", f"Eroare la ștergerea raportului #{rid}: {exc}")
+        st.session_state["hist_flash_msg"] = (
+            "error",
+            f"Eroare la ștergerea raportului #{rid}: {exc}",
+        )
+
+
+def _construieste_payload_pdf(
+    rid: int,
+    r_data: dict[str, Any],
+    masina_meta: dict[str, Any],
+    subansamblu: str,
+    cod_eroare: str,
+    durata_min: int,
+    stare_fin: str,
+    status_raport: str,
+    revizie_curenta: int,
+    piese_curente_lista: list[dict[str, Any]],
+    titlu_lucrare: str,
+    simptom: str,
+    defect: str,
+    solutie: str,
+    optimizari: str,
+    tehnician: str,
+    verificator: str,
+    tip_interventie: str,
+) -> dict[str, Any]:
+    return {
+        "id": rid,
+        "client": r_data.get("firma"),
+        "masina": r_data.get("masina"),
+        "subansamblu": subansamblu.strip(),
+        "cod_eroare": cod_eroare.strip(),
+        "tip_masina": masina_meta.get("tip_masina") or "",
+        "serie": masina_meta.get("serie") or "",
+        "an_fabricatie": masina_meta.get("an_fabricatie") or "",
+        "locatie_utilaj": masina_meta.get("locatie_utilaj") or "",
+        "durata": int(durata_min),
+        "stare_finala": stare_fin,
+        "status_raport": status_raport,
+        "revizie_nr": revizie_curenta,
+        "piese_json": piese_curente_lista,
+        "titlu": titlu_lucrare.strip(),
+        "simptom": simptom.strip(),
+        "defect": defect.strip(),
+        "solutie": solutie.strip(),
+        "optimizari": optimizari.strip(),
+        "tehnician": tehnician.strip(),
+        "verificator": verificator.strip(),
+        "data": r_data.get("data") or datetime.now(),
+        "tip_interventie": tip_interventie,
+    }
+
+
+def _obtine_pdf_cached(rid: int, payload_pdf: dict[str, Any]) -> tuple[bytes | None, str | None]:
+    """Generează PDF-ul lazy și îl păstrează în session_state cât timp conținutul nu se schimbă."""
+    payload_hashable = {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in payload_pdf.items()}
+    digest = hashlib.sha256(
+        json.dumps(payload_hashable, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+
+    cache_key = f"hist_pdf_cache_{rid}"
+    cached = st.session_state.get(cache_key)
+    if isinstance(cached, dict) and cached.get("hash") == digest and cached.get("bytes"):
+        return cached["bytes"], None
+
+    try:
+        pdf_bytes = genereaza_pdf(payload_pdf)
+        st.session_state[cache_key] = {"hash": digest, "bytes": pdf_bytes}
+        return pdf_bytes, None
+    except Exception as exc:
+        return None, str(exc)
 
 
 def render_istoric() -> None:
@@ -240,23 +316,23 @@ def render_istoric() -> None:
             with col_f1:
                 sel_f = st.selectbox("Filtrează după Firmă", options=firme_opt, key="hist_sel_f")
 
-                if sel_f != CFG.optiune_toate_firmele and sel_f in firme_by_name:
-                    firma_id = firme_by_name[sel_f].get("id")
-                    masini_filtrate = (
-                        MasiniRepository.get_by_firma(firma_id)
-                        if firma_id is not None
-                        else [m for m in masini_db_toate if m.get("firma_id") == firma_id]
-                    ) or []
-                else:
-                    masini_filtrate = masini_db_toate
+            if sel_f != CFG.optiune_toate_firmele and sel_f in firme_by_name:
+                firma_id = firme_by_name[sel_f].get("id")
+                masini_filtrate = (
+                    MasiniRepository.get_by_firma(firma_id)
+                    if firma_id is not None
+                    else [m for m in masini_db_toate if m.get("firma_id") == firma_id]
+                ) or []
+            else:
+                masini_filtrate = masini_db_toate
 
-                masini_opt = [
-                    CFG.optiune_toate_masinile,
-                    *[str(m.get("denumire")).strip() for m in masini_filtrate if m.get("denumire")],
-                ]
+            masini_opt = [
+                CFG.optiune_toate_masinile,
+                *[str(m.get("denumire")).strip() for m in masini_filtrate if m.get("denumire")],
+            ]
 
-                if st.session_state.get("hist_sel_m") not in masini_opt:
-                    st.session_state["hist_sel_m"] = CFG.optiune_toate_masinile
+            if st.session_state.get("hist_sel_m") not in masini_opt:
+                st.session_state["hist_sel_m"] = CFG.optiune_toate_masinile
 
             with col_f2:
                 sel_m = st.selectbox("Filtrează după Mașină", options=masini_opt, key="hist_sel_m")
@@ -306,7 +382,7 @@ def render_istoric() -> None:
         if modificat_post_verif:
             st.warning(
                 f"⚠️ Raportul a fost modificat după verificare (Revizia #{revizie_curenta}). "
-                "Regenerează PDF-ul pentru a include ultimele completări."
+                "Descărcarea PDF-ului va include automat ultimele completări."
             )
 
         piese_catalog = sorted({
@@ -528,46 +604,40 @@ def render_istoric() -> None:
                 except Exception as exc:
                     st.error(f"Eroare la salvarea în index: {exc}")
 
+        payload_pdf = _construieste_payload_pdf(
+            rid=rid,
+            r_data=r_data,
+            masina_meta=masina_meta,
+            subansamblu=subansamblu,
+            cod_eroare=cod_eroare,
+            durata_min=int(durata_min),
+            stare_fin=stare_fin,
+            status_raport=status_raport,
+            revizie_curenta=revizie_curenta,
+            piese_curente_lista=piese_curente_lista,
+            titlu_lucrare=titlu_lucrare,
+            simptom=simptom,
+            defect=defect,
+            solutie=solutie,
+            optimizari=optimizari,
+            tehnician=tehnician,
+            verificator=verificator,
+            tip_interventie=tip_interventie,
+        )
+        pdf_bytes, pdf_err = _obtine_pdf_cached(rid, payload_pdf)
+
         col_b1, col_b2 = st.columns(2)
         with col_b1:
-            pdf_cache_key = f"hist_pdf_cache_{rid}"
-            if st.button("📄 Generează PDF Actualizat", key=f"btn_pdf_{rid}"):
-                try:
-                    st.session_state[pdf_cache_key] = genereaza_pdf({
-                        "id": rid,
-                        "client": r_data.get("firma"),
-                        "masina": r_data.get("masina"),
-                        "subansamblu": subansamblu.strip(),
-                        "cod_eroare": cod_eroare.strip(),
-                        "tip_masina": masina_meta.get("tip_masina") or "",
-                        "serie": masina_meta.get("serie") or "",
-                        "an_fabricatie": masina_meta.get("an_fabricatie") or "",
-                        "locatie_utilaj": masina_meta.get("locatie_utilaj") or "",
-                        "durata": int(durata_min),
-                        "stare_finala": stare_fin,
-                        "status_raport": status_raport,
-                        "revizie_nr": revizie_curenta,
-                        "piese_json": piese_curente_lista,
-                        "titlu": titlu_lucrare.strip(),
-                        "simptom": simptom.strip(),
-                        "defect": defect.strip(),
-                        "solutie": solutie.strip(),
-                        "optimizari": optimizari.strip(),
-                        "tehnician": tehnician.strip(),
-                        "verificator": verificator.strip(),
-                        "data": r_data.get("data") or datetime.now(),
-                        "tip_interventie": tip_interventie,
-                    })
-                except Exception as exc:
-                    st.error(f"Eroare la generarea PDF-ului: {exc}")
-
-            if pdf_cache_key in st.session_state:
+            if pdf_err:
+                st.error(f"Eroare la generarea PDF-ului: {pdf_err}")
+            elif pdf_bytes:
                 st.download_button(
                     label="📥 Descarcă PDF Actualizat",
-                    data=st.session_state[pdf_cache_key],
+                    data=pdf_bytes,
                     file_name=f"Raport_{rid}_Rev{revizie_curenta}_Actualizat.pdf",
                     mime="application/pdf",
                     key=f"dl_pdf_{rid}",
+                    use_container_width=True,
                 )
 
         with col_b2:
@@ -575,6 +645,7 @@ def render_istoric() -> None:
                 "🗑️ Șterge Raport",
                 key=f"btn_del_{rid}",
                 type="secondary",
+                use_container_width=True,
                 on_click=_sterge_raport_callback,
                 args=(rid, "hist_sel_rap_id"),
             )
