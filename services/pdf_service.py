@@ -147,7 +147,9 @@ def _construieste_antet_cu_sigla(
     logo_path = _gaseste_sigla_nexind()
     if logo_path:
         try:
-            img = RLImage(logo_path, width=20 * mm, height=20 * mm)
+            img = RLImage(logo_path, width=40 * mm, height=20 * mm)
+            img.drawWidth = 40 * mm
+            img.drawHeight = 20 * mm
             img.hAlign = "LEFT"
             stanga_elems.append(img)
             stanga_elems.append(Spacer(1, 2 * mm))
@@ -217,7 +219,7 @@ def _construieste_antet_cu_sigla(
         for lc in linii_contact_dr:
             dreapta_elems.append(Paragraph(lc, style_meta_dr))
 
-    tbl = Table([[stanga_elems, dreapta_elems]], colWidths=[96 * mm, 92 * mm])
+    tbl = Table([[stanga_elems, dreapta_elems]], colWidths=[112 * mm, 76 * mm])
     tbl.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("ALIGN", (0, 0), (0, 0), "LEFT"),
@@ -229,7 +231,6 @@ def _construieste_antet_cu_sigla(
         ("BOTTOMPADDING", (0, 0), (-1, 0), 7),
     ]))
     return tbl
-
 
 def draw_header_footer(canvas, doc, titlu_document="RAPORT DE INTERVENȚIE TEHNICĂ", centreaza_titlu=False, font_size_titlu=14):
     canvas.saveState()

@@ -266,8 +266,10 @@ def _construieste_payload_pdf(
 
 
 def _obtine_pdf_cached(rid: int, payload_pdf: dict[str, Any]) -> tuple[bytes | None, str | None]:
-    """Generează PDF-ul lazy și îl păstrează în session_state cât timp conținutul nu se schimbă."""
-    payload_hashable = {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in payload_pdf.items()}
+    payload_hashable = {
+        k: (v.isoformat() if hasattr(v, "isoformat") else v)
+        for k, v in payload_pdf.items()
+    }
     digest = hashlib.sha256(
         json.dumps(payload_hashable, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
@@ -416,7 +418,12 @@ def render_istoric() -> None:
 
             simptom = st.text_area("Simptom Inițial", value=str(r_data.get("simptom") or ""), key=f"hist_simp_{rid}")
             defect = st.text_area("Defect Constatat", value=str(r_data.get("defect") or ""), key=f"hist_def_{rid}")
-            solutie = st.text_area("Soluție / Lucrări Executate", value=str(r_data.get("solutie") or ""), key=f"hist_sol_{rid}")
+            solutie = st.text_area(
+                "Soluție / Lucrări Executate",
+                value=str(r_data.get("solutie") or ""),
+                height=160,
+                key=f"hist_sol_{rid}",
+            )
 
             col_d1, col_d2 = st.columns(2)
             with col_d1:
