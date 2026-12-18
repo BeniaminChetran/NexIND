@@ -293,3 +293,9 @@ class AutovehiculeRepository(BaseRepository):
             zile_termen_reactie=7,
             sarcina_preventiva=f"Revizie tehnică autovehicul (schimb ulei motor, filtre, verificare generală la {interval_val:,} km)".replace(",", "."),
         )
+        
+
+    @classmethod
+    def ensure_schema(cls) -> None:
+    cls.ensure_tables()
+    
