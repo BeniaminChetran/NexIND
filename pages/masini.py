@@ -6,6 +6,11 @@ from datetime import date, timedelta
 import streamlit as st
 
 import config
+from repositories.alarme_masini_repository import (
+    AlarmeMasiniRepository,
+    SEVERITATI_ALARMA_AUTO,
+    STARI_ALARMA_AUTO,
+)
 from repositories.audit_masina_repository import (
     AuditMasinaRepository,
     extrage_lista_linii_hash,
@@ -47,6 +52,19 @@ CATEGORII_DOCUMENTE = tuple(
 EXTENSII_PERMISE = tuple(
     getattr(config, "EXTENSII_PERMISE_MASINA", EXTENSII_PERMISE_MASINA)
 )
+
+
+def _este_modul_deblocat() -> bool:
+    for cheie in (
+        "sistem_admin_deblocat",
+        "admin_deblocat",
+        "deblocat_sistem_admin",
+        "admin_unlocked",
+        "is_unlocked",
+    ):
+        if bool(st.session_state.get(cheie)):
+            return True
+    return False
 
 
 def _parse_date_sigur(val, fallback: date) -> date:
@@ -316,10 +334,6 @@ def _randare_formular_adaugare(firma_id: int):
             )
 
 
-# ------------------------------------------------------------------
-# SECȚIUNEA AUTOVEHICUL: AUTO, REVIZII KM, ITP, ASIGURĂRI & VIGNETE
-# ------------------------------------------------------------------
-
 def _randare_bloc_lista_tara(
     *,
     titlu_sectiune: str,
@@ -327,7 +341,6 @@ def _randare_bloc_lista_tara(
     elemente: list[dict[str, str]],
     placeholder_doc: str,
 ) -> list[dict[str, str]]:
-    """Randează o listă editabilă/ștergibilă pe țări (Asigurări sau Vignete) și formular de adăugare."""
     st.markdown(f"**{titlu_sectiune}**")
     lista_actualizata: list[dict[str, str]] = []
 
@@ -535,10 +548,6 @@ def _randare_sectiune_autovehicul(m: dict, firma_id: int):
         except Exception as exc:
             st.error(f"❌ Eroare la salvarea profilului auto: {exc}")
 
-
-# ------------------------------------------------------------------
-# STRUCTURĂ IERARHICĂ: SUBANSAMBLU -> SUBSUBANSAMBLU -> PIESE & PARAMETRI
-# ------------------------------------------------------------------
 
 def _obtine_catalog_piese_lookup() -> tuple[list[str], dict[str, dict]]:
     piese_all = PieseRepository.get_all() or []
@@ -1183,6 +1192,128 @@ def _randare_istoric_audit_masina(m: dict):
                 st.caption("Fără notițe punctuale înregistrate în acest audit.")
 
 
+def _render_expander_alarme_masina(firma_id: int, masina_id: int, is_unlocked: bool) -> None:
+    with st.expander("🚨 Alarme mașină (tabel separat)", expanded=False):
+        alarme = AlarmeMasiniRepository.get_by_masina(masina_id)
+
+        if alarme:
+            st.dataframe(
+                [
+                    {
+                        "ID": a["id"],
+                        "Cod": a["cod_alarma"],
+                        "Alarmă": a["denumire"],
+                        "Sistem": a["sistem"],
+                        "Severitate": a["severitate"],
+                        "Stare": a["stare"],
+                        "Cauză": a["cauza_probabila"],
+                        "Acțiune": a["actiune_recomandata"],
+                    }
+                    for a in alarme
+                ],
+                hide_index=True,
+                use_container_width=True,
+            )
+        else:
+            st.caption("Nu există alarme înregistrate pentru această mașină.")
+
+        if not is_unlocked:
+            st.info("Deblochează modul din SistemAdmin pentru a adăuga, corecta sau șterge alarme.")
+            return
+
+        with st.form(f"form_add_alarma_{masina_id}", clear_on_submit=True):
+            c1, c2, c3, c4 = st.columns([1.0, 1.8, 1.0, 1.0])
+            cod_nou = c1.text_input("Cod alarmă *", placeholder="ex: DTC-P0562 / ALM-01")
+            den_noua = c2.text_input("Denumire alarmă *", placeholder="ex: Tensiune baterie scăzută")
+            sev_noua = c3.selectbox("Severitate", options=list(SEVERITATI_ALARMA_AUTO), index=1)
+            stare_noua = c4.selectbox("Stare", options=list(STARI_ALARMA_AUTO), index=0)
+
+            s1, c_cauza, c_act = st.columns([1.0, 1.5, 1.5])
+            sis_nou = s1.text_input("Sistem", value="Auto")
+            cauza_noua = c_cauza.text_input("Cauză probabilă")
+            act_noua = c_act.text_input("Acțiune recomandată")
+            obs_noua = st.text_input("Observații")
+
+            if st.form_submit_button("➕ Adaugă alarmă", type="primary"):
+                if not cod_nou.strip() or not den_noua.strip():
+                    st.error("Completează «Cod alarmă» și «Denumire alarmă».")
+                else:
+                    AlarmeMasiniRepository.insert(
+                        firma_id=firma_id,
+                        masina_id=masina_id,
+                        cod_alarma=cod_nou,
+                        denumire=den_noua,
+                        sistem=sis_nou,
+                        severitate=sev_noua,
+                        stare=stare_noua,
+                        cauza_probabila=cauza_noua,
+                        actiune_recomandata=act_noua,
+                        observatii=obs_noua,
+                    )
+                    st.toast("Alarmă adăugată.")
+                    st.rerun()
+
+        if alarme:
+            opt_map = {
+                f"#{a['id']} — {a['cod_alarma']} ({a['denumire']})": a
+                for a in alarme
+            }
+            sel_key = st.selectbox(
+                "Selectează o alarmă pentru corectare sau ștergere",
+                options=list(opt_map.keys()),
+                key=f"sel_alarma_edit_{masina_id}",
+            )
+            a_sel = opt_map[sel_key]
+            aid = int(a_sel["id"])
+
+            with st.form(f"form_edit_alarma_{aid}"):
+                ec1, ec2, ec3, ec4 = st.columns([1.0, 1.8, 1.0, 1.0])
+                e_cod = ec1.text_input("Cod alarmă *", value=str(a_sel.get("cod_alarma") or ""))
+                e_den = ec2.text_input("Denumire alarmă *", value=str(a_sel.get("denumire") or ""))
+                sev_opts = list(SEVERITATI_ALARMA_AUTO)
+                e_sev = ec3.selectbox(
+                    "Severitate",
+                    options=sev_opts,
+                    index=sev_opts.index(a_sel["severitate"]) if a_sel.get("severitate") in sev_opts else 1,
+                )
+                stare_opts = list(STARI_ALARMA_AUTO)
+                e_stare = ec4.selectbox(
+                    "Stare",
+                    options=stare_opts,
+                    index=stare_opts.index(a_sel["stare"]) if a_sel.get("stare") in stare_opts else 0,
+                )
+
+                es1, ec_cauza, ec_act = st.columns([1.0, 1.5, 1.5])
+                e_sis = es1.text_input("Sistem", value=str(a_sel.get("sistem") or "Auto"))
+                e_cauza = ec_cauza.text_input("Cauză probabilă", value=str(a_sel.get("cauza_probabila") or ""))
+                e_act = ec_act.text_input("Acțiune recomandată", value=str(a_sel.get("actiune_recomandata") or ""))
+                e_obs = st.text_input("Observații", value=str(a_sel.get("observatii") or ""))
+
+                b_upd, b_del = st.columns([1, 1])
+                if b_upd.form_submit_button("💾 Corectează alarma", type="primary", use_container_width=True):
+                    if not e_cod.strip() or not e_den.strip():
+                        st.error("Completează «Cod alarmă» și «Denumire alarmă».")
+                    else:
+                        AlarmeMasiniRepository.update(
+                            aid,
+                            cod_alarma=e_cod,
+                            denumire=e_den,
+                            sistem=e_sis,
+                            severitate=e_sev,
+                            stare=e_stare,
+                            cauza_probabila=e_cauza,
+                            actiune_recomandata=e_act,
+                            observatii=e_obs,
+                        )
+                        st.toast("Alarmă actualizată.")
+                        st.rerun()
+
+                if b_del.form_submit_button("🗑️ Șterge alarma", use_container_width=True):
+                    AlarmeMasiniRepository.delete(aid)
+                    st.toast("Alarmă ștearsă.")
+                    st.rerun()
+
+
 def _randare_detalii_utilaj(m: dict, firma_id: int):
     mid = int(m["id"])
     key_prefix = f"m_{firma_id}_{mid}"
@@ -1272,6 +1403,12 @@ def _randare_detalii_utilaj(m: dict, firma_id: int):
 
     with st.expander("🧾 Audituri, Reclamații Operatori & Subansambluri Note", expanded=False):
         _randare_istoric_audit_masina(m)
+
+    _render_expander_alarme_masina(
+        firma_id=firma_id,
+        masina_id=mid,
+        is_unlocked=_este_modul_deblocat(),
+    )
 
     with st.expander("⚙️ CMMS, Parole & Seturi Parametri", expanded=False):
         render_sectiune_cmms_masina(
