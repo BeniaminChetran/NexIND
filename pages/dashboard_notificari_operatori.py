@@ -1,5 +1,5 @@
 # -----------------------------------------
-# ---- pages/dashboard_notificari_operatori.py
+# ---- pages/dashboard_notificari_operatori.py (Optimizat)
 # -----------------------------------------
 
 import importlib
@@ -43,6 +43,44 @@ def _nume_utilizator_birou_curent() -> str:
         return "Birou"
 
 
+def _clear_sesizari_cache(ses_repo) -> None:
+    if hasattr(ses_repo, "get_sesizari_recente") and hasattr(ses_repo.get_sesizari_recente, "clear"):
+        try:
+            ses_repo.get_sesizari_recente.clear()
+        except Exception:
+            pass
+
+
+def _actualizeaza_status_cb(ses_repo, sid: int, status_nou: str, nota_key: str) -> None:
+    nota_val = str(st.session_state.get(nota_key) or "").strip()
+    ses_repo.actualizeaza_status_sesizare(
+        sesizare_id=sid,
+        status_nou=status_nou,
+        raspuns_birou=nota_val if nota_val else None,
+    )
+    _clear_sesizari_cache(ses_repo)
+    st.toast(f"Sesizarea #{sid} -> {status_nou}")
+
+
+def _rezolva_sesizare_cb(ses_repo, sid: int, nota_key: str, utilizator_curent: str) -> None:
+    nota_val = str(st.session_state.get(nota_key) or "").strip()
+    rep_id = ses_repo.rezolva_si_salveaza_in_activitati(
+        sesizare_id=sid,
+        raspuns_birou=nota_val,
+        utilizator_birou=utilizator_curent,
+        reactiveaza_masina=True,
+    )
+    _clear_sesizari_cache(ses_repo)
+    msg_rep = f" (Raport Istoric #{rep_id})" if rep_id else ""
+    st.toast(f"✅ Sesizarea #{sid} a fost rezolvată și salvată în Istoric{msg_rep}!")
+
+
+def _sterge_sesizare_cb(ses_repo, sid: int) -> None:
+    ses_repo.sterge_sesizare(sesizare_id=sid)
+    _clear_sesizari_cache(ses_repo)
+    st.toast(f"🗑️ Sesizarea #{sid} a fost ștearsă.")
+
+
 def render_notificari_sesizari_dashboard() -> None:
     repo_mod = _incarca_repo_operatori()
     if repo_mod is None:
@@ -84,13 +122,17 @@ def render_notificari_sesizari_dashboard() -> None:
             f"🔔 **Notificare Operatori Teren:** Ai **{len(deschise)}** sesizări/cereri active{extra_txt}."
         )
     with col_n2:
-        if st.button("🔄 Refresh", key="dash_op_btn_refresh", use_container_width=True):
-            ses_repo.get_sesizari_recente.clear()
-            st.rerun()
+        st.button(
+            "🔄 Refresh",
+            key="dash_op_btn_refresh",
+            use_container_width=True,
+            on_click=_clear_sesizari_cache,
+            args=(ses_repo,),
+        )
 
     utilizator_curent = _nume_utilizator_birou_curent()
 
-    with st.expander(f"📋 Gestionează sesizările active ({len(deschise)})", expanded=True):
+    with st.expander(f"📋 Gestionează sesizările active ({len(deschise)})", expanded=False):
         for s in deschise[:15]:
             sid = int(s["id"])
             status_act = str(s.get("status_sesizare") or "Nouă")
@@ -113,7 +155,7 @@ def render_notificari_sesizari_dashboard() -> None:
             )
             nota_key = f"dash_op_nota_{sid}"
             with c_nota:
-                nota_val = st.text_input(
+                st.text_input(
                     "Răspuns / Rezolvare (se salvează și în Istoric)",
                     value=str(s.get("raspuns_birou") or ""),
                     key=nota_key,
@@ -122,57 +164,42 @@ def render_notificari_sesizari_dashboard() -> None:
                 )
 
             with c_b1:
-                if st.button(
+                st.button(
                     "👀 Preluat",
                     key=f"dash_op_preluat_{sid}",
                     use_container_width=True,
                     disabled=(status_act == statusuri_rapide[0]),
-                ):
-                    ses_repo.actualizeaza_status_sesizare(
-                        sesizare_id=sid,
-                        status_nou=statusuri_rapide[0],
-                        raspuns_birou=nota_val if nota_val.strip() else None,
-                    )
-                    st.rerun()
+                    on_click=_actualizeaza_status_cb,
+                    args=(ses_repo, sid, statusuri_rapide[0], nota_key),
+                )
 
             with c_b2:
-                if st.button(
+                st.button(
                     "⏳ În așteptare",
                     key=f"dash_op_asteptare_{sid}",
                     use_container_width=True,
                     disabled=(status_act == statusuri_rapide[1]),
-                ):
-                    ses_repo.actualizeaza_status_sesizare(
-                        sesizare_id=sid,
-                        status_nou=statusuri_rapide[1],
-                        raspuns_birou=nota_val if nota_val.strip() else None,
-                    )
-                    st.rerun()
+                    on_click=_actualizeaza_status_cb,
+                    args=(ses_repo, sid, statusuri_rapide[1], nota_key),
+                )
 
             with c_b3:
-                if st.button(
+                st.button(
                     "✅ Rezolvat",
                     key=f"dash_op_rezolvat_{sid}",
                     type="primary",
                     use_container_width=True,
-                ):
-                    rep_id = ses_repo.rezolva_si_salveaza_in_activitati(
-                        sesizare_id=sid,
-                        raspuns_birou=nota_val,
-                        utilizator_birou=utilizator_curent,
-                        reactiveaza_masina=True,
-                    )
-                    msg_rep = f" (Raport Istoric #{rep_id})" if rep_id else ""
-                    st.toast(f"✅ Sesizarea #{sid} a fost rezolvată și salvată în Istoric{msg_rep}!")
-                    st.rerun()
+                    on_click=_rezolva_sesizare_cb,
+                    args=(ses_repo, sid, nota_key, utilizator_curent),
+                )
 
             with c_b4:
-                if st.button(
+                st.button(
                     "🗑️ Șterge",
                     key=f"dash_op_sterge_{sid}",
                     use_container_width=True,
-                ):
-                    ses_repo.sterge_sesizare(sesizare_id=sid)
-                    st.rerun()
+                    on_click=_sterge_sesizare_cb,
+                    args=(ses_repo, sid),
+                )
 
             st.markdown("---")

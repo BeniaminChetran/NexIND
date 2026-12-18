@@ -1,5 +1,5 @@
 # -----------------------------------------
-# ---- app.py (Meniu 2 Niveluri)
+# ---- app.py (Meniu 2 Niveluri - Optimizat)
 # -----------------------------------------
 
 import base64
@@ -70,11 +70,11 @@ if ANDROID_LOGO_B64 is not None:
 st.markdown(
     """
     <style>
-        [data-testid="stSidebar"],
-        [data-testid="stSidebarCollapsedControl"],
-        [data-testid="collapsedControl"] {
-            display: none !important;
-        }
+    [data-testid="stSidebar"],
+    [data-testid="stSidebarCollapsedControl"],
+    [data-testid="collapsedControl"] {
+        display: none !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -86,18 +86,18 @@ def _injecteaza_script_ui_unic(b64_png: str | None) -> None:
     if b64_png:
         data_uri = f"data:image/png;base64,{b64_png}"
         icon_script = f"""
-            const head = doc.head;
-            if (!doc.querySelector('link[data-nexind-icon="1"]')) {{
-                doc.querySelectorAll('link[rel*="icon"], link[rel="apple-touch-icon"]').forEach(el => el.remove());
-                ['icon', 'shortcut icon', 'apple-touch-icon'].forEach(relType => {{
-                    const link = doc.createElement('link');
-                    link.rel = relType;
-                    link.type = 'image/png';
-                    link.href = '{data_uri}';
-                    link.setAttribute('data-nexind-icon', '1');
-                    head.appendChild(link);
-                }});
-            }}
+        const head = doc.head;
+        if (!doc.querySelector('link[data-nexind-icon="1"]')) {{
+            doc.querySelectorAll('link[rel*="icon"], link[rel="apple-touch-icon"]').forEach(el => el.remove());
+            ['icon', 'shortcut icon', 'apple-touch-icon'].forEach(relType => {{
+                const link = doc.createElement('link');
+                link.rel = relType;
+                link.type = 'image/png';
+                link.href = '{data_uri}';
+                link.setAttribute('data-nexind-icon', '1');
+                head.appendChild(link);
+            }});
+        }}
         """
 
     components.html(
@@ -213,11 +213,6 @@ def _valideaza_token_sesiune(token: str | None) -> bool:
 
 
 def _sincronizeaza_local_storage(token_de_salvat: str | None = None, sterge: bool = False) -> None:
-    """
-    - sterge=True: șterge token-ul din localStorage și curăță parametrul ?s= din URL.
-    - token_de_salvat: salvează token-ul în localStorage și îl pune în URL (?s=...).
-    - ambele False/None: dacă există token în localStorage și lipsește din URL, îl atașează și reîncarcă.
-    """
     payload_js = json.dumps({
         "key": SESSION_STORAGE_KEY,
         "token": token_de_salvat or "",
@@ -279,7 +274,6 @@ def _log_off():
             del st.query_params["s"]
     except Exception:
         pass
-    st.rerun()
 
 
 def _asigura_autentificare_sesiune() -> bool:
@@ -311,7 +305,6 @@ def _asigura_autentificare_sesiune() -> bool:
             st.session_state["_pending_save_token"] = token_url
             return True
 
-        # Dacă token-ul a fost invalid/expirat în URL, îl curățăm
         if token_url:
             try:
                 del st.query_params["s"]
@@ -319,7 +312,6 @@ def _asigura_autentificare_sesiune() -> bool:
                 pass
             _sincronizeaza_local_storage(sterge=True)
         elif not st.session_state.get("_checked_local_storage_once", False):
-            # Încercăm o singură dată recuperarea automată din localStorage (util când se deschide link-ul scurt)
             st.session_state["_checked_local_storage_once"] = True
             _sincronizeaza_local_storage()
 
@@ -394,7 +386,6 @@ def render_deblocare():
                 elif parola_introdusa == parola_salvata:
                     st.session_state["is_unlocked"] = True
                     st.session_state["preturi_deblocate"] = True
-                    st.rerun()
                 else:
                     st.error("❌ Parolă incorectă!")
 
@@ -565,6 +556,6 @@ try:
         handler = _incarca_handler_pagina(mod_path, func_name)
         handler()
 except Exception as exc:
-    st.error(f"❌ Eroare la încărcarea modulului **{submeniu_sel}**: `{exc}`")
-    with st.expander("Detalii tehnice (Traceback)"):
-        st.code(traceback.format_exc(), language="python")
+    st.error(f"❌ Eroare la încărcarea modulului **{submeniu_sel}**: {exc}")
+    with st.expander("Detalii tehnice (traceback)", expanded=False):
+        st.code(traceback.format_exc())

@@ -1,17 +1,14 @@
-
-
 # -------------------------------------------------------------
-# -------utils/sectiune_masina_cmms.py--------------
+# ------- utils/sectiune_masina_cmms.py (Optimizat) -----------
 # -------------------------------------------------------------
-
 
 from datetime import datetime
 import io
-import pandas as pd
-import streamlit as st
-
 import os
 from pathlib import Path
+
+import pandas as pd
+import streamlit as st
 
 try:
     from PIL import Image
@@ -19,30 +16,19 @@ try:
 
     _cale_win = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
     if os.name == "nt" and _cale_win.is_file():
-        pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+        pytesseract.pytesseract.tesseract_cmd = str(_cale_win)
 
     _OCR_DISPONIBIL = True
 except Exception:
     Image = None
     pytesseract = None
     _OCR_DISPONIBIL = False
-
 
 from repositories.parametri_masina_repository import (
     ParametriMasinaRepository,
     parseaza_parametri_din_text,
 )
 from repositories.parole_masini_repository import ParoleMasiniRepository
-
-try:
-    from PIL import Image
-    import pytesseract
-
-    _OCR_DISPONIBIL = True
-except Exception:
-    Image = None
-    pytesseract = None
-    _OCR_DISPONIBIL = False
 
 
 def _extrage_text_ocr(uploaded_img) -> tuple[str, str | None]:
@@ -133,7 +119,6 @@ def render_sectiune_cmms_masina(firma_id: int, masina_obj: dict) -> None:
                         observatii=obs_parola,
                     )
                     st.success("Parola a fost salvată.")
-                    st.rerun()
 
         parole_db = ParoleMasiniRepository.get_by_masina(m_id)
         for p in parole_db:
@@ -163,11 +148,9 @@ def render_sectiune_cmms_masina(firma_id: int, masina_obj: dict) -> None:
                             else:
                                 ParoleMasiniRepository.update(pid, edit_parola, edit_unde, edit_obs)
                                 st.success("Parola a fost actualizată.")
-                                st.rerun()
                         if b_del.form_submit_button("🗑️ Șterge"):
                             ParoleMasiniRepository.delete(pid)
                             st.warning("Parola a fost ștearsă.")
-                            st.rerun()
 
     # ---------------------------------------------------------
     # PARAM
@@ -258,7 +241,6 @@ def render_sectiune_cmms_masina(firma_id: int, masina_obj: dict) -> None:
                     data_inregistrare=datetime.now(),
                 )
                 st.success(f"Setul #{set_nou_id} a fost salvat.")
-                st.rerun()
 
         st.markdown("---")
         for s in ParametriMasinaRepository.get_seturi_by_masina(m_id):
@@ -319,11 +301,9 @@ def render_sectiune_cmms_masina(firma_id: int, masina_obj: dict) -> None:
                             observatii=edit_obs,
                         )
                         st.success(f"Setul #{sid} a fost actualizat.")
-                        st.rerun()
                 if bs2.button("🗑️ Șterge setul", key=f"btn_del_set_{sid}", use_container_width=True):
                     ParametriMasinaRepository.delete_set(sid)
                     st.warning(f"Setul #{sid} a fost șters.")
-                    st.rerun()
 
     # ---------------------------------------------------------
     # COMPARARE

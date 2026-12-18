@@ -1,5 +1,6 @@
 # ------------------------------------------------
 # --- pages/dashboard.py (Indicatori & Analiză) -
+# ----------------- (Optimizat) ------------------
 # ------------------------------------------------
 
 from datetime import date, timedelta
@@ -340,9 +341,13 @@ def render_dashboard():
     with col_title:
         st.title("📊 Indicatori & Analiză")
     with col_refresh:
-        if st.button("🔄", help="Reîmprospătează indicatorii", use_container_width=True, key="btn_dash_refresh_unic"):
-            _goleste_cache_analiza()
-            st.rerun()
+        st.button(
+            "🔄",
+            help="Reîmprospătează indicatorii",
+            use_container_width=True,
+            key="btn_dash_refresh_unic",
+            on_click=_goleste_cache_analiza,
+        )
 
     feedback = st.session_state.pop("dash_reprog_feedback", None)
     if feedback:
@@ -492,7 +497,6 @@ def render_dashboard():
             with col_btn:
                 if st.button("🗓️ Reprogramează", type="primary", use_container_width=True, key="dash_btn_deschide_popup_reprog"):
                     st.session_state["dash_item_reprogramare"] = items_selectabile[eticheta_aleasa]
-                    st.rerun()
 
     if st.session_state.get("dash_item_reprogramare"):
         _dialog_reprogramare_intretinere(st.session_state["dash_item_reprogramare"])
@@ -529,7 +533,7 @@ def render_dashboard():
     if def_rec_filtrate:
         for d in def_rec_filtrate:
             st.warning(
-                f"⚠️ **{d['firma']} — {d['masina']}**  \n"
+                f"⚠️ **{d['firma']} — {d['masina']}** \n"
                 f"Defect: {d['defect']} • Apariții: **{d['repetitii']}**"
             )
     else:

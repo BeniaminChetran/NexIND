@@ -11,6 +11,11 @@ def _asigura_indexuri_reparatii_once() -> bool:
             """
             CREATE INDEX IF NOT EXISTS idx_reparatii_firma ON reparatii (firma);
             CREATE INDEX IF NOT EXISTS idx_reparatii_data_creare ON reparatii (data_creare DESC, id DESC);
+            ALTER TABLE reparatii ADD COLUMN IF NOT EXISTS revizie_nr INTEGER DEFAULT 1;
+            ALTER TABLE reparatii ADD COLUMN IF NOT EXISTS modificat_dupa_verificare BOOLEAN DEFAULT FALSE;
+            ALTER TABLE reparatii ADD COLUMN IF NOT EXISTS status_raport VARCHAR(64) DEFAULT 'Ciornă';
+            ALTER TABLE reparatii ADD COLUMN IF NOT EXISTS verificat_la TIMESTAMP NULL;
+            ALTER TABLE reparatii ADD COLUMN IF NOT EXISTS verificat_de VARCHAR(128) DEFAULT '';
             """
         )
     return True
@@ -25,7 +30,11 @@ class ReparatiiRepository(BaseRepository):
             SELECT id, firma, masina, subansamblu, defect, cod_eroare, piese_json,
                    titlu AS titlu_lucrare, simptom, solutie, stare_finala AS stare_fin,
                    durata AS durata_min, optimizari, tehnician AS tehnician_nume,
-                   verificator AS verificator_nume, data_creare AS data, tip_interventie
+                   verificator AS verificator_nume, data_creare AS data, tip_interventie,
+                   COALESCE(revizie_nr, 1) AS revizie_nr,
+                   COALESCE(modificat_dupa_verificare, FALSE) AS modificat_dupa_verificare,
+                   COALESCE(status_raport, 'Ciornă') AS status_raport,
+                   verificat_la, verificat_de
             FROM reparatii
             ORDER BY id DESC
         """
@@ -52,7 +61,11 @@ class ReparatiiRepository(BaseRepository):
             SELECT id, firma, masina, subansamblu, defect, cod_eroare, piese_json,
                    titlu AS titlu_lucrare, simptom, solutie, stare_finala AS stare_fin,
                    durata AS durata_min, optimizari, tehnician AS tehnician_nume,
-                   verificator AS verificator_nume, data_creare AS data, tip_interventie
+                   verificator AS verificator_nume, data_creare AS data, tip_interventie,
+                   COALESCE(revizie_nr, 1) AS revizie_nr,
+                   COALESCE(modificat_dupa_verificare, FALSE) AS modificat_dupa_verificare,
+                   COALESCE(status_raport, 'Ciornă') AS status_raport,
+                   verificat_la, verificat_de
             FROM reparatii
             WHERE id = %s
         """
@@ -62,13 +75,17 @@ class ReparatiiRepository(BaseRepository):
     @classmethod
     def insert(cls, data):
         _asigura_indexuri_reparatii_once()
+        revizie_nr = int(data.get("revizie_nr") or 1)
+        modificat_dupa_verificare = bool(data.get("modificat_dupa_verificare", False))
+        status_raport = str(data.get("status_raport") or "Ciornă")
         query = """
             INSERT INTO reparatii (
                 firma, masina, subansamblu, defect, cod_eroare, piese_json,
                 titlu, simptom, solutie, stare_finala, durata, optimizari,
-                tehnician, verificator, tip_interventie
+                tehnician, verificator, tip_interventie,
+                revizie_nr, modificat_dupa_verificare, status_raport
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
         """
         params = (
@@ -87,6 +104,9 @@ class ReparatiiRepository(BaseRepository):
             data.get("tehnician_nume"),
             data.get("verificator_nume"),
             data.get("tip_interventie"),
+            revizie_nr,
+            modificat_dupa_verificare,
+            status_raport,
         )
         res = cls().execute_returning(query, params)
         cls.get_all.clear()
@@ -96,6 +116,9 @@ class ReparatiiRepository(BaseRepository):
     @classmethod
     def update(cls, rec_id: int, data: dict) -> bool:
         _asigura_indexuri_reparatii_once()
+        revizie_nr = int(data.get("revizie_nr") or 1)
+        modificat_dupa_verificare = bool(data.get("modificat_dupa_verificare", False))
+        status_raport = str(data.get("status_raport") or "Revizuit")
         query = """
             UPDATE reparatii
             SET firma = %s,
@@ -112,7 +135,10 @@ class ReparatiiRepository(BaseRepository):
                 optimizari = %s,
                 tehnician = %s,
                 verificator = %s,
-                tip_interventie = %s
+                tip_interventie = %s,
+                revizie_nr = %s,
+                modificat_dupa_verificare = %s,
+                status_raport = %s
             WHERE id = %s
         """
         params = (
@@ -131,10 +157,28 @@ class ReparatiiRepository(BaseRepository):
             data.get("tehnician_nume"),
             data.get("verificator_nume"),
             data.get("tip_interventie"),
+            revizie_nr,
+            modificat_dupa_verificare,
+            status_raport,
             int(rec_id),
         )
         with db_cursor() as cur:
             cur.execute(query, params)
         cls.get_all.clear()
         cls.get_recente_pentru_piese.clear()
+        return True
+
+    @classmethod
+    def marcheaza_verificat(cls, rec_id: int, verificat_de: str = "") -> bool:
+        _asigura_indexuri_reparatii_once()
+        query = """
+            UPDATE reparatii
+            SET status_raport = 'Verificat / PDF emis',
+                verificat_la = NOW(),
+                verificat_de = %s
+            WHERE id = %s
+        """
+        with db_cursor() as cur:
+            cur.execute(query, (str(verificat_de or ""), int(rec_id)))
+        cls.get_all.clear()
         return True

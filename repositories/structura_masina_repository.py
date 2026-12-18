@@ -1,5 +1,6 @@
 # ----------------------------------------------------------
 # ------- repositories/structura_masina_repository.py ------
+# ----------------- (Optimizat) ----------------------------
 # ----------------------------------------------------------
 
 from __future__ import annotations
@@ -58,10 +59,10 @@ def evalueaza_declansare_parametru(param: dict, ref_date: date | None = None) ->
     """
     Evaluează un parametru definit pe un subansamblu / subsubansamblu.
     Returnează:
-      - declansat (bool)
-      - motiv (str)
-      - data_scadenta_efectiva (date | None)
-      - zile_ramase (int | None)
+    - declansat (bool)
+    - motiv (str)
+    - data_scadenta_efectiva (date | None)
+    - zile_ramase (int | None)
     """
     azi = ref_date or date.today()
     operator = str(param.get("operator_prag") or ">= (La atingere / depășire maxim)").strip()
@@ -108,8 +109,6 @@ def evalueaza_declansare_parametru(param: dict, ref_date: date | None = None) ->
             declansat = True
             motiv = f"Valoare '{cur_cmp}' != referință '{val_ref_text}'"
 
-    # Dacă parametrul a fost declanșat prin depășire de prag și nu are dată explicită,
-    # folosim termenul de reacție (sau data curentă) ca scadență efectivă în dashboard.
     data_scadenta_efectiva = data_scad
     if declansat and data_scadenta_efectiva is None:
         zile_reactie = max(0, int(param.get("zile_termen_reactie") or 0))
@@ -126,8 +125,12 @@ def evalueaza_declansare_parametru(param: dict, ref_date: date | None = None) ->
 
 
 class StructuraMasinaRepository:
-    @staticmethod
-    def ensure_tables() -> None:
+    _tables_ready = False
+
+    @classmethod
+    def ensure_tables(cls, force: bool = False) -> None:
+        if cls._tables_ready and not force:
+            return
         with db_cursor() as c:
             c.execute("""
                 CREATE TABLE IF NOT EXISTS masini_subansambluri (
@@ -185,6 +188,7 @@ class StructuraMasinaRepository:
                     creat_la TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+        cls._tables_ready = True
 
     @staticmethod
     def clear_cache() -> None:
@@ -483,12 +487,6 @@ class StructuraMasinaRepository:
     @staticmethod
     @st.cache_data(ttl=120, show_spinner=False)
     def get_structura_masina(masina_id: int) -> list[dict]:
-        """
-        Returnează lista subansamblurilor principale ale mașinii, fiecare având:
-          - 'piese': listă piese asociate direct subansamblului
-          - 'parametri': listă parametri (cu cheie 'evaluare') asociați subansamblului
-          - 'subsubansambluri': listă subsubansambluri, fiecare cu 'piese' și 'parametri'
-        """
         StructuraMasinaRepository.ensure_tables()
         mid = int(masina_id)
 
@@ -569,11 +567,6 @@ class StructuraMasinaRepository:
         data_start: date | None = None,
         data_end: date | None = None,
     ) -> list[dict]:
-        """
-        Returnează toate sarcinile preventive de pe subansambluri / subsubansambluri
-        care au scadența în perioada selectată SAU sunt declanșate de depășirea parametrilor
-        cu scadență efectivă până la sfârșitul perioadei.
-        """
         StructuraMasinaRepository.ensure_tables()
         azi = date.today()
         limita_sus = data_end if data_end is not None else (azi + timedelta(days=max(0, int(zile_inainte))))
