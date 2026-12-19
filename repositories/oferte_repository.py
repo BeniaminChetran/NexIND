@@ -246,7 +246,7 @@ class OferteRepository:
             return int(row["id"] if isinstance(row, dict) else row[0])
 
     @staticmethod
-    def update_status(oferta_id: int, status_nou: str) -> None:
+    def update_status(oferta_id: int, status_nou: str) -> int:
         st_clean = str(status_nou or STATUS_SALVATA).strip() or STATUS_SALVATA
         with db_cursor() as cur:
             cur.execute(
@@ -258,9 +258,9 @@ class OferteRepository:
                 """,
                 (st_clean, int(oferta_id)),
             )
-            updated = cur.rowcount
-    _clear_istoric_cache()
-    return updated
+            updated = int(cur.rowcount or 0)
+        _clear_istoric_cache()
+        return updated
         
 
     @staticmethod
