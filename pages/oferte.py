@@ -251,8 +251,7 @@ def _cb_insereaza_fraze_subsol() -> None:
             linii_existente.append(f_curata)
             adaugate += 1
 
-    st.session_state["oferta_2_observatii"] = "
-".join(linii_existente)
+    st.session_state["oferta_2_observatii"] = "\n".join(linii_existente)
     st.session_state["oferta_2_fraze_selectate"] = []
     if adaugate:
         st.session_state["oferta_msg_info"] = ("success", f"✅ Au fost adăugate {adaugate} fraze la subsol.")
@@ -449,10 +448,8 @@ def _proceseaza_salvare_si_actiune(
 ) -> None:
     """Flux unificat pentru Salvare DB, Generare PDF și Trimitere la client."""
     if not ok_calc or tot is None:
-        detalii = "
-".join(f"- {msg}" for msg in lipsuri_calc)
-        st.session_state["oferta_msg_info"] = ("error", f"⚠️ Nu pot continua deoarece lipsesc valori obligatorii:
-{detalii}")
+        detalii = "\n".join(f"- {msg}" for msg in lipsuri_calc)
+        st.session_state["oferta_msg_info"] = ("error", f"⚠️ Nu pot continua deoarece lipsesc valori obligatorii:\n{detalii}")
         return
 
     nume_firma = str(firma_obj.get("nume_firma") or "").strip()
