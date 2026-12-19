@@ -21,6 +21,7 @@ from services.oferte_constants import (
     STATUS_SALVATA,
     STATUS_TRIMISA,
 )
+from utils.context_selectie import aplica_context_la_tab
 
 STATUS_ISTORIC_OPTIUNI = [
     STATUS_CIORNA,
@@ -100,19 +101,17 @@ def _cb_refresh_istoric_oferte() -> None:
     OferteRepository.clear_cache()
     _get_firme_si_masini.clear()
     _construieste_df_istoric_oferte.clear()
-    _set_msg("success", "✅ Istoricul ofertelor a fost actualizat.")
+    st.toast("✅ Istoricul ofertelor a fost actualizat.")
 
 
 def _cb_reset_filtre_oferte() -> None:
-    st.session_state["ist_of_firma"] = "Toate firmele"
-    st.session_state["ist_of_masina"] = "Toate utilajele"
     st.session_state["ist_of_status"] = "Toate"
     st.session_state["ist_of_cautare"] = ""
     st.session_state["ist_of_use_dates"] = False
     st.session_state["ist_of_data_start"] = date.today() - timedelta(days=90)
     st.session_state["ist_of_data_end"] = date.today()
     st.session_state["ist_of_limit"] = 150
-    _set_msg("info", "🔄 Filtrele au fost resetate.")
+    st.toast("🧹 Filtrele locale au fost resetate.")
 
 
 def _cb_schimba_status_oferta(oferta_id: int, select_key: str) -> None:
@@ -130,7 +129,7 @@ def _cb_schimba_status_oferta(oferta_id: int, select_key: str) -> None:
         if filtru_act not in ("Toate", status_nou) and status_nou in STATUS_ISTORIC_OPTIUNI:
             st.session_state["ist_of_status"] = status_nou
 
-        _set_msg("success", f"✅ Statusul ofertei #{oferta_id} a fost actualizat la «{status_nou}».")
+        st.toast(f"✅ Oferta #{oferta_id} -> «{status_nou}»")
     except Exception as exc:
         _set_msg("error", f"⚠️ Nu s-a putut actualiza statusul ofertei #{oferta_id}: {exc}")
 
@@ -179,6 +178,43 @@ def _cb_deschide_in_oferte(oferta_id: int) -> None:
     st.session_state["nav_submeniu_activ"] = "💼 Oferte de preț"
 
 
+@st.dialog("🔎 Filtre avansate — Istoric Oferte")
+def _dialog_filtre_avansate() -> None:
+    use_dates = st.checkbox("Filtrează după dată", value=bool(st.session_state.get("ist_of_use_dates", False)), key="dlg_ist_use_dates")
+    d_start = st.date_input(
+        "De la",
+        value=st.session_state.get("ist_of_data_start", date.today() - timedelta(days=90)),
+        disabled=not use_dates,
+        key="dlg_ist_data_start",
+    )
+    d_end = st.date_input(
+        "Până la",
+        value=st.session_state.get("ist_of_data_end", date.today()),
+        disabled=not use_dates,
+        key="dlg_ist_data_end",
+    )
+    limita_opt = [50, 150, 300, 500]
+    lim_act = int(st.session_state.get("ist_of_limit", 150))
+    limita = st.selectbox(
+        "Max. înregistrări",
+        options=limita_opt,
+        index=limita_opt.index(lim_act) if lim_act in limita_opt else 1,
+        key="dlg_ist_limit",
+    )
+    c1, c2 = st.columns(2)
+    with c1:
+        if st.button("✅ Aplică", type="primary", use_container_width=True, key="dlg_ist_apply"):
+            st.session_state["ist_of_use_dates"] = bool(use_dates)
+            st.session_state["ist_of_data_start"] = d_start
+            st.session_state["ist_of_data_end"] = d_end
+            st.session_state["ist_of_limit"] = int(limita)
+            st.rerun()
+    with c2:
+        if st.button("🧹 Resetează", use_container_width=True, key="dlg_ist_reset"):
+            _cb_reset_filtre_oferte()
+            st.rerun()
+
+
 def _render_tab_istoric_oferte() -> None:
     firme_map, masini_rows = _get_firme_si_masini()
 
@@ -192,71 +228,56 @@ def _render_tab_istoric_oferte() -> None:
     st.session_state.setdefault("ist_of_limit", 150)
     st.session_state.setdefault(_EXP_OPEN_KEY, False)
 
-    c_top1, c_top2, c_top3 = st.columns([3.4, 1.0, 1.0], vertical_alignment="center")
+    opt_firme = ["Toate firmele"] + sorted(firme_map.keys())
+    opt_masini_all = ["Toate utilajele"] + sorted({
+        str(m.get("denumire") or "").strip()
+        for m in masini_rows
+        if str(m.get("denumire") or "").strip()
+    })
+
+    aplica_context_la_tab(
+        tab_prefix="ist_of",
+        optiuni_firme=opt_firme,
+        default_firma="Toate firmele",
+        key_firma="ist_of_firma",
+        optiuni_masini=opt_masini_all,
+        default_masina="Toate utilajele",
+        key_masina="ist_of_masina",
+        sincronizeaza_la_schimbare=True,
+    )
+
+    sel_firma = st.session_state.get("ist_of_firma", "Toate firmele")
+    sel_masina = st.session_state.get("ist_of_masina", "Toate utilajele")
+    firma_obj = firme_map.get(sel_firma)
+    fid = firma_obj.get("id") if firma_obj else None
+
+    c_top1, c_top2, c_top3, c_top4 = st.columns([2.2, 1.5, 1.0, 1.0], vertical_alignment="bottom")
     with c_top1:
-        st.markdown("#### 📜 Istoric Oferte de Preț")
+        cautare_txt = st.text_input(
+            "Caută (ID, firmă, piesă)",
+            placeholder="ex: #12, rulment, ABB...",
+            key="ist_of_cautare",
+        )
     with c_top2:
+        opt_status = ["Toate"] + STATUS_ISTORIC_OPTIUNI
+        if st.session_state["ist_of_status"] not in opt_status:
+            st.session_state["ist_of_status"] = "Toate"
+        sel_status = st.selectbox("Status", options=opt_status, key="ist_of_status")
+    with c_top3:
+        if st.button("🔎 Filtre", key="btn_ist_of_filtre_dlg", use_container_width=True):
+            _dialog_filtre_avansate()
+    with c_top4:
         st.button(
             "🔄 Actualizează",
             key="btn_ist_of_refresh",
             use_container_width=True,
             on_click=_cb_refresh_istoric_oferte,
         )
-    with c_top3:
-        st.button(
-            "🧹 Reset filtre",
-            key="btn_ist_of_reset",
-            use_container_width=True,
-            on_click=_cb_reset_filtre_oferte,
-        )
 
-    f1, f2, f3, f4 = st.columns([1.6, 1.6, 1.3, 1.5], vertical_alignment="bottom")
-    with f1:
-        opt_firme = ["Toate firmele"] + sorted(firme_map.keys())
-        if st.session_state["ist_of_firma"] not in opt_firme:
-            st.session_state["ist_of_firma"] = "Toate firmele"
-        sel_firma = st.selectbox("Client / Firmă", options=opt_firme, key="ist_of_firma")
-
-        firma_obj = firme_map.get(sel_firma)
-        fid = firma_obj.get("id") if firma_obj else None
-
-    with f2:
-        masini_disp = sorted({
-            str(m.get("denumire") or "").strip()
-            for m in masini_rows
-            if str(m.get("denumire") or "").strip() and (fid is None or m.get("firma_id") == fid)
-        })
-        opt_masini = ["Toate utilajele"] + masini_disp
-        if st.session_state["ist_of_masina"] not in opt_masini:
-            st.session_state["ist_of_masina"] = "Toate utilajele"
-        sel_masina = st.selectbox("Mașină / Utilaj", options=opt_masini, key="ist_of_masina")
-
-    with f3:
-        opt_status = ["Toate"] + STATUS_ISTORIC_OPTIUNI
-        if st.session_state["ist_of_status"] not in opt_status:
-            st.session_state["ist_of_status"] = "Toate"
-        sel_status = st.selectbox("Status", options=opt_status, key="ist_of_status")
-
-    with f4:
-        cautare_txt = st.text_input(
-            "Caută (ID, firmă, piesă)",
-            placeholder="ex: #12, rulment, ABB...",
-            key="ist_of_cautare",
-        )
-
-    d1, d2, d3, d4 = st.columns([1.2, 1.1, 1.1, 1.0], vertical_alignment="bottom")
-    with d1:
-        use_dates = st.checkbox("Filtrează după dată", key="ist_of_use_dates")
-    with d2:
-        d_start = st.date_input("De la", disabled=not use_dates, key="ist_of_data_start")
-    with d3:
-        d_end = st.date_input("Până la", disabled=not use_dates, key="ist_of_data_end")
-    with d4:
-        limita = st.selectbox(
-            "Max. înregistrări",
-            options=[50, 150, 300, 500],
-            key="ist_of_limit",
-        )
+    use_dates = bool(st.session_state.get("ist_of_use_dates", False))
+    d_start = st.session_state.get("ist_of_data_start", date.today() - timedelta(days=90))
+    d_end = st.session_state.get("ist_of_data_end", date.today())
+    limita = int(st.session_state.get("ist_of_limit", 150))
 
     oferte_raw = OferteRepository.list_istoric(
         firma_id=fid,
@@ -265,7 +286,7 @@ def _render_tab_istoric_oferte() -> None:
         status_oferta=sel_status,
         data_start=d_start.isoformat() if use_dates and d_start else None,
         data_end=d_end.isoformat() if use_dates and d_end else None,
-        limit=int(limita),
+        limit=limita,
     )
 
     q_norm = normalizeaza_text_cautare(cautare_txt)
@@ -291,7 +312,7 @@ def _render_tab_istoric_oferte() -> None:
         oferte_filtrate.append(o)
 
     if not oferte_filtrate:
-        st.info("Nu există oferte în istoric pentru filtrele selectate.")
+        st.info("Nu există oferte în istoric pentru contextul și filtrele curente.")
         return
 
     total_eur = round(
@@ -387,8 +408,6 @@ def _render_tab_istoric_oferte() -> None:
             mon_sel = str(rec_sel.get("moneda_oferta") or MONEDA_IMPLICITA)
             tot_sel = float(rec_sel.get("total_general") or 0.0)
             st.caption(
-                f"**Firmă:** {rec_sel.get('nume_firma') or '-'} | "
-                f"**Utilaj:** {rec_sel.get('masina') or OPT_FARA_MASINA} | "
                 f"**Total ofertă:** {tot_sel:.2f} {mon_sel} | "
                 f"**TVA:** {float(rec_sel.get('cota_tva_pct') or 0.0):g}% | "
                 f"**Curs:** {float(rec_sel.get('curs_valutar') or 0.0):.4f}"

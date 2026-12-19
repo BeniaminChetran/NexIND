@@ -15,6 +15,10 @@ from dotenv import load_dotenv
 from PIL import Image
 import streamlit as st
 import streamlit.components.v1 as components
+from utils.ui_context_bar import render_bara_context_global
+
+render_bara_context_global()
+
 
 load_dotenv()
 
