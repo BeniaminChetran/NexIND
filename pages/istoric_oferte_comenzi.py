@@ -31,6 +31,8 @@ STATUS_ISTORIC_OPTIUNI = [
 ]
 
 _MSG_KEY = "ist_of_com_msg"
+_EXP_OPEN_KEY = "ist_of_exp_open"
+_SEL_OID_KEY = "ist_of_sel_id"
 
 
 def _set_msg(level: str, text: str) -> None:
@@ -115,6 +117,8 @@ def _cb_reset_filtre_oferte() -> None:
 
 def _cb_schimba_status_oferta(oferta_id: int, select_key: str) -> None:
     status_nou = str(st.session_state.get(select_key) or STATUS_SALVATA).strip()
+    st.session_state[_EXP_OPEN_KEY] = True
+    st.session_state[_SEL_OID_KEY] = int(oferta_id)
     try:
         updated = OferteRepository.update_status(oferta_id, status_nou)
         _construieste_df_istoric_oferte.clear()
@@ -129,6 +133,7 @@ def _cb_schimba_status_oferta(oferta_id: int, select_key: str) -> None:
         _set_msg("success", f"✅ Statusul ofertei #{oferta_id} a fost actualizat la «{status_nou}».")
     except Exception as exc:
         _set_msg("error", f"⚠️ Nu s-a putut actualiza statusul ofertei #{oferta_id}: {exc}")
+
 
 def _cb_deschide_in_oferte(oferta_id: int) -> None:
     rec = OferteRepository.get_by_id(int(oferta_id))
@@ -185,6 +190,7 @@ def _render_tab_istoric_oferte() -> None:
     st.session_state.setdefault("ist_of_data_start", date.today() - timedelta(days=90))
     st.session_state.setdefault("ist_of_data_end", date.today())
     st.session_state.setdefault("ist_of_limit", 150)
+    st.session_state.setdefault(_EXP_OPEN_KEY, False)
 
     c_top1, c_top2, c_top3 = st.columns([3.4, 1.0, 1.0], vertical_alignment="center")
     with c_top1:
@@ -211,8 +217,8 @@ def _render_tab_istoric_oferte() -> None:
             st.session_state["ist_of_firma"] = "Toate firmele"
         sel_firma = st.selectbox("Client / Firmă", options=opt_firme, key="ist_of_firma")
 
-    firma_obj = firme_map.get(sel_firma)
-    fid = firma_obj.get("id") if firma_obj else None
+        firma_obj = firme_map.get(sel_firma)
+        fid = firma_obj.get("id") if firma_obj else None
 
     with f2:
         masini_disp = sorted({
@@ -306,11 +312,12 @@ def _render_tab_istoric_oferte() -> None:
     )
     nr_trimise = sum(1 for o in oferte_filtrate if bool(o.get("trimisa_la_client")))
 
+    st.caption(f"Sumar pe lista filtrată ({len(oferte_filtrate)} oferte afișate, nu pe o ofertă selectată).")
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Oferte afișate", len(oferte_filtrate))
+    k1.metric("Oferte filtrate", len(oferte_filtrate))
     k2.metric("Trimise la client", nr_trimise)
-    k3.metric("Total EUR", f"{total_eur:.2f} EUR")
-    k4.metric("Total RON", f"{total_ron:.2f} RON")
+    k3.metric("Total EUR (filtrate)", f"{total_eur:.2f} EUR")
+    k4.metric("Total RON (filtrate)", f"{total_ron:.2f} RON")
 
     rows_sig = tuple(
         (
@@ -349,22 +356,40 @@ def _render_tab_istoric_oferte() -> None:
         },
     )
 
-    with st.expander("🔎 Detalii ofertă, schimbare status & deschidere în editor", expanded=False):
+    with st.expander(
+        "🔎 Detalii ofertă, schimbare status & deschidere în editor",
+        expanded=bool(st.session_state.get(_EXP_OPEN_KEY, False)),
+    ):
         mapa_oferte = {
             f"#{int(o['id'])} | {o.get('data_oferta')} | {o.get('nume_firma')} | "
             f"{float(o.get('total_general') or 0.0):.2f} {o.get('moneda_oferta') or MONEDA_IMPLICITA} "
             f"({o.get('status_oferta') or STATUS_SALVATA})": int(o["id"])
             for o in oferte_filtrate
         }
-        sel_lbl = st.selectbox("Selectează o ofertă din lista filtrată", options=list(mapa_oferte.keys()), key="ist_of_sel_detaliu")
+        labels = list(mapa_oferte.keys())
+        oids = list(mapa_oferte.values())
+
+        saved_oid = st.session_state.get(_SEL_OID_KEY)
+        default_idx = oids.index(int(saved_oid)) if saved_oid in oids else 0
+
+        sel_lbl = st.selectbox(
+            "Selectează o ofertă din lista filtrată",
+            options=labels,
+            index=default_idx,
+            key="ist_of_sel_detaliu",
+        )
         oid_sel = mapa_oferte[sel_lbl]
+        st.session_state[_SEL_OID_KEY] = int(oid_sel)
         rec_sel = next((x for x in oferte_filtrate if int(x["id"]) == oid_sel), None)
 
         if rec_sel is not None:
             linii_sel = linii_cache_map.get(oid_sel, [])
+            mon_sel = str(rec_sel.get("moneda_oferta") or MONEDA_IMPLICITA)
+            tot_sel = float(rec_sel.get("total_general") or 0.0)
             st.caption(
                 f"**Firmă:** {rec_sel.get('nume_firma') or '-'} | "
                 f"**Utilaj:** {rec_sel.get('masina') or OPT_FARA_MASINA} | "
+                f"**Total ofertă:** {tot_sel:.2f} {mon_sel} | "
                 f"**TVA:** {float(rec_sel.get('cota_tva_pct') or 0.0):g}% | "
                 f"**Curs:** {float(rec_sel.get('curs_valutar') or 0.0):.4f}"
             )
@@ -412,8 +437,7 @@ def _render_tab_istoric_comenzi() -> None:
 def render_istoric_oferte_comenzi() -> None:
     st.title("📜 Istoric Oferte & Comenzi")
     _render_msg()
-    
-    
+
     tab_oferte, tab_comenzi = st.tabs([
         "📜 Istoric Oferte",
         "📦 Istoric Comenzi",
