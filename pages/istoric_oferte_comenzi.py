@@ -121,6 +121,9 @@ def _cb_schimba_status_oferta(oferta_id: int, select_key: str) -> None:
         if updated == 0:
             _set_msg("warning", f"⚠️ Oferta #{oferta_id} nu a fost găsită în DB (0 rânduri actualizate).")
         else:
+            filtru_act = st.session_state.get("ist_of_status", "Toate")
+            if filtru_act not in ("Toate", status_nou) and status_nou in STATUS_ISTORIC_OPTIUNI:
+                st.session_state["ist_of_status"] = status_nou
             _set_msg("success", f"✅ Statusul ofertei #{oferta_id} a fost actualizat la «{status_nou}».")
     except Exception as exc:
         _set_msg("error", f"⚠️ Nu s-a putut actualiza statusul ofertei #{oferta_id}: {exc}")
