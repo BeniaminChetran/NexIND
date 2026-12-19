@@ -258,7 +258,10 @@ class OferteRepository:
                 """,
                 (st_clean, int(oferta_id)),
             )
-        _clear_istoric_cache()
+            updated = cur.rowcount
+    _clear_istoric_cache()
+    return updated
+        
 
     @staticmethod
     def list_istoric(
