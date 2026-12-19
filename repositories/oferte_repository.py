@@ -77,7 +77,8 @@ def _fetch_istoric_oferte_cached(
         SELECT id, firma_id, nume_firma, masina, data_oferta, moneda_oferta,
                curs_valutar, adaos_comercial_pct, discount_pct, discount_val,
                cota_tva_pct, subtotal, total_general, status_oferta,
-               trimisa_la_client, data_trimitere, linii_json, updated_at
+               trimisa_la_client, data_trimitere, linii_json,
+               COALESCE(observatii, '') AS observatii, updated_at
         FROM oferte_client
         {where_sql}
         ORDER BY id DESC
@@ -116,12 +117,14 @@ class OferteRepository:
                     trimisa_la_client BOOLEAN DEFAULT FALSE,
                     data_trimitere TEXT,
                     linii_json TEXT NOT NULL,
+                    observatii TEXT DEFAULT '',
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
                 """
             )
             cur.execute("ALTER TABLE oferte_client ADD COLUMN IF NOT EXISTS moneda_oferta TEXT DEFAULT 'EUR'")
             cur.execute("ALTER TABLE oferte_client ADD COLUMN IF NOT EXISTS curs_valutar DOUBLE PRECISION DEFAULT 0.0")
+            cur.execute("ALTER TABLE oferte_client ADD COLUMN IF NOT EXISTS observatii TEXT DEFAULT ''")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_oferte_client_firma_id ON oferte_client(firma_id)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_oferte_client_nume_firma ON oferte_client(LOWER(TRIM(nume_firma)))")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_oferte_client_data ON oferte_client(data_oferta)")
@@ -150,12 +153,15 @@ class OferteRepository:
         status_oferta: str = STATUS_SALVATA,
         trimisa_la_client: bool = False,
         data_trimitere: str | None = None,
+        observatii: str = "",
     ) -> int:
         linii_json = json.dumps(linii_clean, ensure_ascii=False)
         fid_int = int(firma_id) if firma_id is not None else None
         curs_float = float(curs_valutar) if curs_valutar else 0.0
+        obs_clean = str(observatii or "").strip()
 
         with db_cursor() as cur:
+            cur.execute("ALTER TABLE oferte_client ADD COLUMN IF NOT EXISTS observatii TEXT DEFAULT ''")
             if oferta_id is not None:
                 cur.execute(
                     """
@@ -176,6 +182,7 @@ class OferteRepository:
                         trimisa_la_client = %s,
                         data_trimitere = COALESCE(%s, data_trimitere),
                         linii_json = %s,
+                        observatii = %s,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE id = %s
                     """,
@@ -196,6 +203,7 @@ class OferteRepository:
                         bool(trimisa_la_client),
                         data_trimitere,
                         linii_json,
+                        obs_clean,
                         int(oferta_id),
                     ),
                 )
@@ -209,9 +217,9 @@ class OferteRepository:
                     moneda_oferta, curs_valutar,
                     adaos_comercial_pct, discount_pct, discount_val, cota_tva_pct,
                     subtotal, total_general, status_oferta, trimisa_la_client,
-                    data_trimitere, linii_json
+                    data_trimitere, linii_json, observatii
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
                 (
@@ -231,6 +239,7 @@ class OferteRepository:
                     bool(trimisa_la_client),
                     data_trimitere,
                     linii_json,
+                    obs_clean,
                 ),
             )
             row = cur.fetchone()

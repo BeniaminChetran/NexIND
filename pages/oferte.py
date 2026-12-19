@@ -37,6 +37,7 @@ from services.oferte_constants import (
     COLS_OFERTA,
     CURS_CACHE_TTL_SEC,
     DATE_PAGINA_CACHE_TTL_SEC,
+    FRAZE_SUBSOL_OFERTA,
     ISTORIC_OFERTE_LIMIT,
     LBL_OFERTA_NOUA,
     MONEDA_IMPLICITA,
@@ -169,6 +170,8 @@ def _init_session_state(cota_tva_implicita: float) -> None:
         "oferta_msg_info": None,
         "oferta_2_locatie_interventie": "",
         "oferta_2_last_masina_loc_sync": None,
+        "oferta_2_observatii": "",
+        "oferta_2_fraze_selectate": [],
     }
     for k, v in defaults.items():
         st.session_state.setdefault(k, v)
@@ -233,6 +236,35 @@ def _cb_actualizeaza_curs_bnr() -> None:
         )
 
 
+def _cb_insereaza_fraze_subsol() -> None:
+    selectate = st.session_state.get("oferta_2_fraze_selectate") or []
+    if not selectate:
+        st.session_state["oferta_msg_info"] = ("warning", "⚠️ Selectează mai întâi cel puțin o frază din listă.")
+        return
+
+    curent = str(st.session_state.get("oferta_2_observatii") or "").strip()
+    linii_existente = [l.strip() for l in curent.splitlines() if l.strip()]
+    adaugate = 0
+    for fraza in selectate:
+        f_curata = str(fraza).strip()
+        if f_curata and f_curata not in linii_existente:
+            linii_existente.append(f_curata)
+            adaugate += 1
+
+    st.session_state["oferta_2_observatii"] = "
+".join(linii_existente)
+    st.session_state["oferta_2_fraze_selectate"] = []
+    if adaugate:
+        st.session_state["oferta_msg_info"] = ("success", f"✅ Au fost adăugate {adaugate} fraze la subsol.")
+    else:
+        st.session_state["oferta_msg_info"] = ("info", "ℹ️ Frazele selectate există deja în mențiunile de subsol.")
+
+
+def _cb_goleste_observatii() -> None:
+    st.session_state["oferta_2_observatii"] = ""
+    st.session_state["oferta_2_fraze_selectate"] = []
+
+
 def _cb_incarca_oferta_selectata(opt_masini_valide: list[str]) -> None:
     sel_oid = st.session_state.get("oferta_select_incarcare_db", OPT_OFERTA_NOUA)
     if sel_oid == OPT_OFERTA_NOUA:
@@ -243,6 +275,8 @@ def _cb_incarca_oferta_selectata(opt_masini_valide: list[str]) -> None:
         st.session_state["oferta_pdf_deschis"] = False
         st.session_state["oferta_2_disc_pct"] = 0.0
         st.session_state["oferta_2_disc_val"] = 0.0
+        st.session_state["oferta_2_observatii"] = ""
+        st.session_state["oferta_2_fraze_selectate"] = []
         st.session_state["oferta_2_editor_counter"] = st.session_state.get("oferta_2_editor_counter", 0) + 1
         st.session_state["oferta_msg_info"] = ("info", "📝 Formular resetat pentru o ofertă nouă.")
         return
@@ -285,6 +319,9 @@ def _cb_incarca_oferta_selectata(opt_masini_valide: list[str]) -> None:
     loc_rec = str(rec.get("locatie_interventie") or "").strip()
     if loc_rec:
         st.session_state["oferta_2_locatie_interventie"] = loc_rec
+
+    st.session_state["oferta_2_observatii"] = str(rec.get("observatii") or "").strip()
+    st.session_state["oferta_2_fraze_selectate"] = []
 
     st.session_state["oferta_pdf_bytes"] = None
     st.session_state["oferta_pdf_deschis"] = False
@@ -408,16 +445,20 @@ def _proceseaza_salvare_si_actiune(
     lipsuri_calc: list[str],
     tot: dict | None,
     semnatura_png: bytes | None,
+    observatii: str,
 ) -> None:
     """Flux unificat pentru Salvare DB, Generare PDF și Trimitere la client."""
     if not ok_calc or tot is None:
-        detalii = "\n".join(f"- {msg}" for msg in lipsuri_calc)
-        st.session_state["oferta_msg_info"] = ("error", f"⚠️ Nu pot continua deoarece lipsesc valori obligatorii:\n{detalii}")
+        detalii = "
+".join(f"- {msg}" for msg in lipsuri_calc)
+        st.session_state["oferta_msg_info"] = ("error", f"⚠️ Nu pot continua deoarece lipsesc valori obligatorii:
+{detalii}")
         return
 
     nume_firma = str(firma_obj.get("nume_firma") or "").strip()
     firma_id = firma_obj.get("id")
     era_deja_salvata = st.session_state.get("oferta_curenta_id") is not None
+    observatii_curate = str(observatii or "").strip()
 
     if actiune == "trimitere":
         status_nou = STATUS_TRIMISA
@@ -450,6 +491,7 @@ def _proceseaza_salvare_si_actiune(
         status_oferta=status_nou,
         trimisa_la_client=trimisa,
         data_trimitere=data_trim,
+        observatii=observatii_curate,
     )
     st.session_state["oferta_curenta_id"] = nou_id
     st.session_state["oferta_status"] = status_nou
@@ -473,6 +515,7 @@ def _proceseaza_salvare_si_actiune(
     )
     payload_pdf["locatie_interventie"] = (locatie_interventie or "").strip()
     payload_pdf["km_dus_intors"] = km_dus_intors_activ
+    payload_pdf["observatii"] = observatii_curate
 
     nume_fisier_pdf = construieste_nume_fisier_oferta(
         nr_oferta=nou_id,
@@ -496,6 +539,7 @@ def _proceseaza_salvare_si_actiune(
                     "articole": payload_pdf["articole"],
                     "intocmit_de": "",
                     "valabilitate": "",
+                    "observatii": observatii_curate,
                 }
             )
         except Exception as exc_sync:
@@ -541,29 +585,29 @@ def _deschide_pdf_in_browser(pdf_bytes: bytes, nume_fisier: str) -> None:
     nume_curat = str(nume_fisier or NUME_FISIER_PDF_IMPLICIT).replace('"', "").replace("'", "")
     html_code = f"""
     <div style="margin: 6px 0 12px 0;">
-      <a id="link_pdf_oferta" href="#" target="_blank" rel="noopener"
-         style="display:inline-block; padding:6px 12px; border-radius:6px;
-                background:#1E293B; color:#FFFFFF; text-decoration:none; font-size:14px;">
-        🔗 Deschide {nume_curat} în browser
-      </a>
+        <a id="link_pdf_oferta" href="#" target="_blank" rel="noopener"
+           style="display:inline-block; padding:6px 12px; border-radius:6px;
+                  background:#1E293B; color:#FFFFFF; text-decoration:none; font-size:14px;">
+            🔗 Deschide {nume_curat} în browser
+        </a>
     </div>
     <script>
-      (function() {{
-        const b64 = "{pdf_b64}";
-        const byteChars = atob(b64);
-        const byteNumbers = new Array(byteChars.length);
-        for (let i = 0; i < byteChars.length; i++) {{
-          byteNumbers[i] = byteChars.charCodeAt(i);
-        }}
-        const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
-        const url = URL.createObjectURL(blob);
-        const linkEl = document.getElementById("link_pdf_oferta");
-        if (linkEl) linkEl.href = url;
-        const win = window.open(url, "_blank");
-        if (!win && linkEl) {{
-          linkEl.textContent = "🔗 Browserul a blocat fila nouă — click aici pentru {nume_curat}";
-        }}
-      }})();
+        (function() {{
+            const b64 = "{pdf_b64}";
+            const byteChars = atob(b64);
+            const byteNumbers = new Array(byteChars.length);
+            for (let i = 0; i < byteChars.length; i++) {{
+                byteNumbers[i] = byteChars.charCodeAt(i);
+            }}
+            const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
+            const url = URL.createObjectURL(blob);
+            const linkEl = document.getElementById("link_pdf_oferta");
+            if (linkEl) linkEl.href = url;
+            const win = window.open(url, "_blank");
+            if (!win && linkEl) {{
+                linkEl.textContent = "🔗 Browserul a blocat fila nouă — click aici pentru {nume_curat}";
+            }}
+        }})();
     </script>
     """
     components.html(html_code, height=54)
@@ -587,20 +631,20 @@ def render_oferte() -> None:
     c1, c2, c3 = st.columns([2.2, 2.2, 1.2], vertical_alignment="bottom")
     with c1:
         sel_firma = st.selectbox("Firmă client *", options=list(firme_dict.keys()), key="oferta_2_firma")
-        firma_obj = firme_dict[sel_firma]
-        fid = firma_obj.get("id")
+    firma_obj = firme_dict[sel_firma]
+    fid = firma_obj.get("id")
 
-        km_firma_raw = firma_obj.get("distanta_km")
-        try:
-            km_firma = float(km_firma_raw) if km_firma_raw not in (None, "") else 0.0
-        except (TypeError, ValueError):
-            km_firma = 0.0
+    km_firma_raw = firma_obj.get("distanta_km")
+    try:
+        km_firma = float(km_firma_raw) if km_firma_raw not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        km_firma = 0.0
 
-        masini_firma_map: dict[str, dict[str, Any]] = {}
-        for m in masini_db:
-            den_m = str(m.get("denumire") or "").strip()
-            if den_m and (fid is None or m.get("firma_id") == fid):
-                masini_firma_map.setdefault(den_m, m)
+    masini_firma_map: dict[str, dict[str, Any]] = {}
+    for m in masini_db:
+        den_m = str(m.get("denumire") or "").strip()
+        if den_m and (fid is None or m.get("firma_id") == fid):
+            masini_firma_map.setdefault(den_m, m)
 
     with c2:
         opt_mas = [OPT_FARA_MASINA] + sorted(masini_firma_map.keys())
@@ -903,6 +947,37 @@ def render_oferte() -> None:
         for msg in lipsuri_calc:
             st.markdown(f"- {msg}")
 
+    # --- MENȚIUNI / FRAZE GATA CONCEPUTE LA SUBSOL ---
+    with st.expander("📝 Mențiuni / Fraze gata concepute la subsol", expanded=False):
+        st.caption("Selectează frazele predefinite pentru a le insera la subsolul PDF-ului (secțiunea MENȚIUNI / OBSERVAȚII) sau editează textul liber.")
+        c_fr, c_fr_btn = st.columns([3.5, 1.2], vertical_alignment="bottom")
+        with c_fr:
+            st.multiselect(
+                "Fraze predefinite",
+                options=FRAZE_SUBSOL_OFERTA,
+                key="oferta_2_fraze_selectate",
+                placeholder="Alege una sau mai multe fraze...",
+            )
+        with c_fr_btn:
+            st.button(
+                "➕ Inserează frazele",
+                key="btn_insereaza_fraze_subsol",
+                use_container_width=True,
+                on_click=_cb_insereaza_fraze_subsol,
+            )
+
+        observatii_text = st.text_area(
+            "Text mențiuni / observații (se tipărește la subsolul ofertei PDF, câte o frază pe rând)",
+            height=130,
+            key="oferta_2_observatii",
+            placeholder="Ex: Piesele de schimb se aduc pe bază de comandă fermă...",
+        )
+        st.button(
+            "🧹 Golește mențiunile",
+            key="btn_goleste_observatii_oferta",
+            on_click=_cb_goleste_observatii,
+        )
+
     # --- SEMNĂTURĂ ---
     with st.expander("✍️ Semnătură", expanded=False):
         st.caption("Opțional — desenează semnătura pe ecran tactil.")
@@ -948,6 +1023,7 @@ def render_oferte() -> None:
         "lipsuri_calc": lipsuri_calc,
         "tot": tot,
         "semnatura_png": semnatura_png,
+        "observatii": observatii_text,
     }
 
     b1, b2, b3 = st.columns(3)
