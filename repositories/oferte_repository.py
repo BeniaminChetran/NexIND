@@ -1,5 +1,5 @@
 # -----------------------------------------
-# ----repositories/oferte_repository.py
+# ---- repositories/oferte_repository.py
 # -----------------------------------------
 
 import json
@@ -258,10 +258,9 @@ class OferteRepository:
                 """,
                 (st_clean, int(oferta_id)),
             )
-            updated = int(cur.rowcount or 0)
+            updated = cur.rowcount
         _clear_istoric_cache()
         return updated
-        
 
     @staticmethod
     def list_istoric(

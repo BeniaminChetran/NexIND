@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import html
 import streamlit as st
 
 from repositories.firme_repository import FirmeRepository
@@ -85,13 +86,53 @@ def render_bara_context_global() -> None:
     init_context_selectie()
     ctx_f, _, ctx_m, _, _ = get_context_activ()
 
-    label_f = ctx_f or "Toate firmele"
-    label_m = ctx_m or "Toate utilajele"
+    label_f = html.escape(ctx_f or "Toate firmele")
+    label_m = html.escape(ctx_m or "Toate utilajele")
+
+    st.markdown(
+        """
+        <style>
+            .nexind-ctx-text {
+                font-size: clamp(1.15rem, 1.6vw, 1.55rem);
+                font-weight: 600;
+                line-height: 1.3;
+                letter-spacing: -0.01em;
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 0.45rem;
+                padding: 0.15rem 0;
+            }
+            .nexind-ctx-label {
+                opacity: 0.78;
+                font-weight: 500;
+            }
+            .nexind-ctx-chip {
+                padding: 0.12rem 0.55rem;
+                border-radius: 0.45rem;
+                background: rgba(128, 128, 128, 0.16);
+                border: 1px solid rgba(128, 128, 128, 0.25);
+            }
+            .nexind-ctx-sep {
+                opacity: 0.55;
+            }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
     with st.container(border=True):
         c1, c2, c3 = st.columns([4.0, 1.3, 1.2], vertical_alignment="center")
         with c1:
-            st.markdown(f"**Context activ:** 🏢 `{label_f}` &nbsp;•&nbsp; ⚙️ `{label_m}`")
+            st.markdown(
+                f'<div class="nexind-ctx-text">'
+                f'<span class="nexind-ctx-label">Context activ:</span>'
+                f'<span class="nexind-ctx-chip">🏢 {label_f}</span>'
+                f'<span class="nexind-ctx-sep">•</span>'
+                f'<span class="nexind-ctx-chip">⚙️ {label_m}</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
         with c2:
             if st.button("🎯 Schimbă context", use_container_width=True, key="btn_global_ctx_open"):
                 _dialog_selecteaza_context()

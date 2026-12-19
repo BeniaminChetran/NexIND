@@ -2,6 +2,7 @@
 # ---- config.py (Optimizat) ---
 # ------------------------------
 
+from __future__ import annotations
 import logging
 import os
 from contextlib import contextmanager

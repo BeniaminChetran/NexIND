@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+import logging
 from typing import Any
 import streamlit as st
 
@@ -21,7 +22,11 @@ from repositories.audit_masina_repository import (
 )
 from repositories.firme_repository import FirmeRepository
 from repositories.masini_repository import MasiniRepository
+from utils.context_selectie import get_context_activ
+from utils.draft_state import init_draft, lega_camp, reset_draft, sync_camp
 from utils.generator_raport_audit import genereaza_pdf_raport_audit
+
+logger = logging.getLogger(__name__)
 
 K_DATA = "_aud_draft_data"
 K_ID = "_aud_draft_id"
@@ -32,18 +37,53 @@ K_MSG = "_aud_msg"
 K_BOOTSTRAPPED = "_aud_bootstrapped"
 
 
-def _audit_nou_gol() -> dict[str, Any]:
+@st.cache_data(ttl=30, show_spinner=False)
+def _get_firme_cached() -> list[dict]:
+    return FirmeRepository.get_all() or []
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _get_masini_by_firma_cached(firma_id) -> list[dict]:
+    if firma_id is None:
+        return []
+    return MasiniRepository.get_by_firma(firma_id) or []
+
+
+def _audit_nou_gol(
+    firma_nume: str = "",
+    masina_nume: str = "",
+    model_serie: str = "",
+    locatie_sectie: str = "",
+) -> dict[str, Any]:
     return payload_audit_implicit(
+        firma_nume=firma_nume,
+        masina_nume=masina_nume,
+        model_serie=model_serie,
+        locatie_sectie=locatie_sectie,
         nr_raport=f"AUD-{datetime.now().strftime('%Y%m%d-%H%M%S')}",
         data_raport=date.today().isoformat(),
     )
 
 
+def _aplica_context_la_audit_daca_e_gol(data_audit: dict[str, Any], ctx_firma: str | None, ctx_masina: str | None, match_masina: dict | None) -> dict[str, Any]:
+    info = dict(data_audit.get("info") or {})
+    if ctx_firma and not str(info.get("beneficiar") or "").strip():
+        info["beneficiar"] = ctx_firma.strip()
+    if ctx_masina and not str(info.get("echipament") or "").strip():
+        info["echipament"] = ctx_masina.strip()
+    if match_masina:
+        if not str(info.get("model_serie") or "").strip():
+            info["model_serie"] = f"{match_masina.get('tip_masina') or ''} / {match_masina.get('serie') or ''}".strip(" /")
+        if not str(info.get("locatie_sectie") or "").strip():
+            info["locatie_sectie"] = str(match_masina.get("locatie_utilaj") or "").strip()
+    data_audit["info"] = info
+    return data_audit
+
+
 def _init_audit_activ() -> dict[str, Any]:
     """
-    La prima intrare în sesiune (sau după o pauză >60 min în care s-a reinițializat sesiunea):
-    - dacă există un audit lăsat INCOMPLET în DB, îl încarcă automat ca să continui exact de unde ai rămas;
-    - altfel pregătește direct un audit nou fără să te oblige să apeși vreun buton.
+    La prima intrare în sesiune încarcă ultimul audit INCOMPLET din DB (dacă există),
+    altfel pregătește un audit nou.
     """
     if not st.session_state.get(K_BOOTSTRAPPED, False):
         st.session_state[K_BOOTSTRAPPED] = True
@@ -55,6 +95,7 @@ def _init_audit_activ() -> dict[str, Any]:
             st.session_state[K_DATA] = _audit_nou_gol()
             st.session_state[K_ID] = None
 
+    init_draft("aud_meta_draft", {"cnt": 0}, "aud_cnt")
     if K_DATA not in st.session_state:
         st.session_state[K_DATA] = _audit_nou_gol()
     st.session_state.setdefault(K_ID, None)
@@ -90,23 +131,20 @@ def _salveaza_incomplet_in_db(data_audit: dict[str, Any]) -> None:
     st.session_state[K_PDF_BYTES] = None
 
 
-# ---------------- CALLBACKS (ZERO RERUN INUTIL) ----------------
+# ---------------- CALLBACKS ----------------
 
 def _cb_deschide_modal(modal_name: str) -> None:
     st.session_state[K_MODAL] = modal_name
 
 
 def _cb_marcheaza_complet() -> None:
-    """
-    Finalizează auditul curent ca COMPLET și pregătește automat terenul
-    pentru următorul audit nou.
-    """
     data_audit = _init_audit_activ()
     _salveaza_incomplet_in_db(data_audit)
     aid = st.session_state.get(K_ID)
     if aid is not None:
         AuditMasinaRepository.seteaza_stare_incomplet(int(aid), False)
 
+    reset_draft("aud_meta_draft", {"cnt": 0}, "aud_cnt")
     st.session_state[K_DATA] = _audit_nou_gol()
     st.session_state[K_ID] = None
     st.session_state[K_MODAL] = None
@@ -117,8 +155,14 @@ def _cb_marcheaza_complet() -> None:
     )
 
 
-def _cb_audit_nou_optional() -> None:
-    st.session_state[K_DATA] = _audit_nou_gol()
+def _cb_audit_nou_optional(ctx_firma: str | None = None, ctx_masina: str | None = None, match_masina: dict | None = None) -> None:
+    reset_draft("aud_meta_draft", {"cnt": 0}, "aud_cnt")
+    st.session_state[K_DATA] = _audit_nou_gol(
+        firma_nume=ctx_firma or "",
+        masina_nume=ctx_masina or "",
+        model_serie=f"{(match_masina or {}).get('tip_masina') or ''} / {(match_masina or {}).get('serie') or ''}".strip(" /"),
+        locatie_sectie=str((match_masina or {}).get("locatie_utilaj") or "").strip(),
+    )
     st.session_state[K_ID] = None
     st.session_state[K_MODAL] = None
     st.session_state[K_PDF_BYTES] = None
@@ -126,10 +170,8 @@ def _cb_audit_nou_optional() -> None:
 
 
 def _cb_redeschide_incomplet(au_id: int, loaded_dict: dict[str, Any]) -> None:
-    """
-    Dacă ai apăsat din greșeală 'Marchează complet', redeschide auditul ca INCOMPLET.
-    """
     AuditMasinaRepository.seteaza_stare_incomplet(au_id, True)
+    reset_draft("aud_meta_draft", {"cnt": 0}, "aud_cnt")
     st.session_state[K_DATA] = loaded_dict
     st.session_state[K_ID] = au_id
     st.session_state[K_MODAL] = None
@@ -150,59 +192,38 @@ def _cb_pregateste_pdf() -> None:
 def _cb_sterge_audit(au_id: int) -> None:
     AuditMasinaRepository.sterge_audit(au_id)
     if st.session_state.get(K_ID) == au_id:
+        reset_draft("aud_meta_draft", {"cnt": 0}, "aud_cnt")
         st.session_state[K_DATA] = _audit_nou_gol()
         st.session_state[K_ID] = None
     st.session_state[K_MSG] = ("warning", f"🗑️ Auditul #{au_id} a fost șters.")
 
 
-# ---------------- FERESTRE POP-UP (@st.dialog, DOAR SALVARE + X) ----------------
+# ---------------- FERESTRE POP-UP (@st.dialog) ----------------
 
 @st.dialog("1. Informații Generale & Reclamații Operatori")
-def _dlg_info(data_audit: dict[str, Any]) -> None:
+def _dlg_info(data_audit: dict[str, Any], ctx_firma: str | None = None, ctx_masina: str | None = None, match_masina: dict | None = None) -> None:
     info = dict(data_audit.get("info") or {})
 
-    firme_db = FirmeRepository.get_all() or []
-    firme_map = {
-        str(f["nume_firma"]).strip(): int(f["id"])
-        for f in firme_db
-        if str(f.get("nume_firma") or "").strip()
-    }
-    firme_opt = ["— Scriu manual / Firmă nouă —", *sorted(firme_map.keys(), key=str.lower)]
+    beneficiar_default = str(info.get("beneficiar") or ctx_firma or "").strip()
+    echipament_default = str(info.get("echipament") or ctx_masina or "").strip()
+    model_default = str(info.get("model_serie") or "").strip()
+    locatie_default = str(info.get("locatie_sectie") or "").strip()
+    if match_masina:
+        if not model_default:
+            model_default = f"{match_masina.get('tip_masina') or ''} / {match_masina.get('serie') or ''}".strip(" /")
+        if not locatie_default:
+            locatie_default = str(match_masina.get("locatie_utilaj") or "").strip()
 
-    firma_dd = st.selectbox("Firmă existentă (opțional)", options=firme_opt, key="dlg_f_dd")
-    if firma_dd != "— Scriu manual / Firmă nouă —" and not info.get("beneficiar"):
-        info["beneficiar"] = firma_dd
-
-    beneficiar = st.text_input("Beneficiar / Client", value=str(info.get("beneficiar") or ""))
-
-    fid_match = next(
-        (fid for nume, fid in firme_map.items() if nume.lower() == beneficiar.strip().lower()),
-        None,
-    )
-    masini_opt = ["— Scriu manual / Mașină nouă —"]
-    masini_lista: list[dict[str, Any]] = []
-    if fid_match is not None:
-        masini_lista = MasiniRepository.get_by_firma(fid_match) or []
-        masini_opt.extend([str(m.get("denumire") or "") for m in masini_lista if m.get("denumire")])
-
-    m_dd = st.selectbox("Mașină existentă (opțional)", options=masini_opt, key="dlg_m_dd")
-    if m_dd != "— Scriu manual / Mașină nouă —" and not info.get("echipament"):
-        m_obj = next((m for m in masini_lista if str(m.get("denumire") or "") == m_dd), {})
-        info["echipament"] = m_dd
-        if not info.get("model_serie"):
-            info["model_serie"] = f"{m_obj.get('tip_masina') or ''} / {m_obj.get('serie') or ''}".strip(" /")
-        if not info.get("locatie_sectie"):
-            info["locatie_sectie"] = str(m_obj.get("locatie_utilaj") or "")
-
+    beneficiar = st.text_input("Beneficiar / Client", value=beneficiar_default)
     c1, c2 = st.columns(2)
     with c1:
         nr_raport = st.text_input("Nr. Raport", value=str(info.get("nr_raport") or ""))
-        echipament = st.text_input("Echipament auditat", value=str(info.get("echipament") or ""))
-        locatie_sectie = st.text_input("Locație / Secție", value=str(info.get("locatie_sectie") or ""))
+        echipament = st.text_input("Echipament auditat", value=echipament_default)
+        locatie_sectie = st.text_input("Locație / Secție", value=locatie_default)
         echipa_audit = st.text_input("Echipa de audit", value=str(info.get("echipa_audit") or ""))
     with c2:
         data_raport = st.text_input("Data raport", value=str(info.get("data_raport") or date.today().isoformat()))
-        model_serie = st.text_input("Model / Serie", value=str(info.get("model_serie") or ""))
+        model_serie = st.text_input("Model / Serie", value=model_default)
         referinta_fisa = st.text_input("Referință Fișă Audit", value=str(info.get("referinta_fisa") or "FA-MEC-01"))
         st_idx = OPT_STARE_GENERALA.index(info["status_general"]) if info.get("status_general") in OPT_STARE_GENERALA else 0
         status_general = st.selectbox("Status general utilaj", options=list(OPT_STARE_GENERALA), index=st_idx)
@@ -240,19 +261,10 @@ def _dlg_mecanica(data_audit: dict[str, Any]) -> None:
     sub_stare = st.text_area(
         "Subansambluri, axe, ghidaje, role & lubrifiere (# reper - stare)",
         value=str(mec.get("subansambluri_stare") or mec.get("ulei_lubrifiere") or ""),
-        placeholder="# ghidaj axa X - distrus\n# brosa - nu se deschide la apasarea butonului, se deschide doar din program",
         height=130,
     )
-    jocuri = st.text_area(
-        "Măsurători jocuri / toleranțe (#)",
-        value=str(mec.get("masuratori_jocuri") or ""),
-        height=80,
-    )
-    comp = st.text_area(
-        "Comportament în funcționare / zgomote / vibrații (#)",
-        value=str(mec.get("comportament_functionare") or ""),
-        height=80,
-    )
+    jocuri = st.text_area("Măsurători jocuri / toleranțe (#)", value=str(mec.get("masuratori_jocuri") or ""), height=80)
+    comp = st.text_area("Comportament în funcționare / zgomote / vibrații (#)", value=str(mec.get("comportament_functionare") or ""), height=80)
 
     if st.button("💾 Salvează", type="primary", use_container_width=True):
         data_audit["mecanica"] = {
@@ -269,23 +281,9 @@ def _dlg_mecanica(data_audit: dict[str, Any]) -> None:
 @st.dialog("3. Electric / IR (Câte un reper/tablou pe linie cu #)")
 def _dlg_electric(data_audit: dict[str, Any]) -> None:
     el = dict(data_audit.get("electric") or {})
-    st.caption("Începe fiecare linie cu `#` (ex: `# tablou distributie ax cu came - cleme slabite`). Rândurile goale se elimină la salvare.")
-    tablouri = st.text_area(
-        "Tablouri, circuite, componente & zone fierbinți (# reper - stare)",
-        value=str(el.get("tablouri_componente") or el.get("zone_fierbinti") or ""),
-        placeholder="# tablou distributie ax cu came - contacte oxidate\n# contactor KM2 - supraincalzit",
-        height=130,
-    )
-    temp_ir = st.text_area(
-        "Temperaturi IR / măsurători electrice (#)",
-        value=str(el.get("temperaturi_ir") or ""),
-        height=80,
-    )
-    conf = st.text_area(
-        "Protecții, siguranță & observații (#)",
-        value=str(el.get("conformitate_siguranta") or ""),
-        height=80,
-    )
+    tablouri = st.text_area("Tablouri, circuite, componente & zone fierbinți (# reper - stare)", value=str(el.get("tablouri_componente") or el.get("zone_fierbinti") or ""), height=130)
+    temp_ir = st.text_area("Temperaturi IR / măsurători electrice (#)", value=str(el.get("temperaturi_ir") or ""), height=80)
+    conf = st.text_area("Protecții, siguranță & observații (#)", value=str(el.get("conformitate_siguranta") or ""), height=80)
 
     if st.button("💾 Salvează", type="primary", use_container_width=True):
         data_audit["electric"] = {
@@ -444,12 +442,12 @@ def _dlg_concluzii(data_audit: dict[str, Any]) -> None:
         st.session_state[K_MSG] = ("success", "✅ Concluziile și semnăturile au fost salvate.")
 
 
-def _randare_modal_daca_e_activ(data_audit: dict[str, Any]) -> None:
+def _randare_modal_daca_e_activ(data_audit: dict[str, Any], ctx_firma: str | None, ctx_masina: str | None, match_masina: dict | None) -> None:
     m = st.session_state.get(K_MODAL)
     if not m:
         return
     if m == "info":
-        _dlg_info(data_audit)
+        _dlg_info(data_audit, ctx_firma=ctx_firma, ctx_masina=ctx_masina, match_masina=match_masina)
     elif m == "mecanica":
         _dlg_mecanica(data_audit)
     elif m == "electric":
@@ -482,6 +480,42 @@ def render_audit_masina() -> None:
         else:
             st.info(txt)
 
+    ctx_firma, ctx_firma_id, ctx_masina, ctx_masina_id, _ = get_context_activ()
+    firme_db = _get_firme_cached()
+    firme_dict = {
+        str(f.get("nume_firma") or "").strip(): f
+        for f in firme_db
+        if isinstance(f, dict) and str(f.get("nume_firma") or "").strip()
+    }
+
+    firma_obj = None
+    if ctx_firma_id is not None:
+        firma_obj = next((f for f in firme_db if isinstance(f, dict) and f.get("id") == ctx_firma_id), None)
+    if firma_obj is None and ctx_firma:
+        ctx_f_norm = ctx_firma.strip().lower()
+        firma_obj = next(
+            (f for f in firme_db if isinstance(f, dict) and str(f.get("nume_firma") or "").strip().lower() == ctx_f_norm),
+            None,
+        )
+
+    masini_db = _get_masini_by_firma_cached(firma_obj.get("id")) if firma_obj else []
+    match_masina = None
+    if ctx_masina_id is not None:
+        match_masina = next((m for m in masini_db if isinstance(m, dict) and m.get("id") == ctx_masina_id), None)
+    if match_masina is None and ctx_masina:
+        ctx_m_norm = ctx_masina.strip().lower()
+        match_masina = next(
+            (m for m in masini_db if isinstance(m, dict) and str(m.get("denumire") or "").strip().lower() == ctx_m_norm),
+            None,
+        )
+
+    sel_firma = str((firma_obj or {}).get("nume_firma") or ctx_firma or "").strip()
+    sel_masina = str((match_masina or {}).get("denumire") or ctx_masina or "").strip()
+
+    if st.session_state.get(K_ID) is None:
+        data_audit = _aplica_context_la_audit_daca_e_gol(data_audit, sel_firma or None, sel_masina or None, match_masina)
+        st.session_state[K_DATA] = data_audit
+
     info = data_audit.get("info") or {}
     aid_curent = st.session_state.get(K_ID)
 
@@ -489,7 +523,7 @@ def render_audit_masina() -> None:
     with top_c1:
         st.caption(
             f"🟡 **Audit în lucru (INCOMPLET)** {'#' + str(aid_curent) if aid_curent else '(nou)'} • "
-            "Rămâne deschis până apeși **Marchează Complet**."
+            f"Context: **{sel_firma or 'necompletat'}** / **{sel_masina or 'necompletat'}**"
         )
     with top_c2:
         st.button(
@@ -504,8 +538,9 @@ def render_audit_masina() -> None:
             "🆕 Fișă Nouă",
             use_container_width=True,
             key="b_aud_nou_opt",
-            help="Opțional: începe o altă fișă lăsând-o pe cea curentă în așteptare",
+            help="Începe o altă fișă folosind contextul activ",
             on_click=_cb_audit_nou_optional,
+            args=(sel_firma or None, sel_masina or None, match_masina),
         )
 
     st.markdown(
@@ -548,9 +583,69 @@ def render_audit_masina() -> None:
 
     st.markdown("---")
     with st.expander("📂 Istoric Audituri (Incomplete & Complete)", expanded=False):
-        lista_audit = AuditMasinaRepository.get_lista_audituri(limit=30)
-        if lista_audit:
-            for au in lista_audit:
+        are_masina_in_ctx = bool(match_masina or sel_masina)
+        mod_filtru_ctx = st.radio(
+            "Mod filtrare istoric",
+            options=(
+                ["Context actual (Firmă + Utilaj)", "Doar firma din context", "Toate auditurile"]
+                if (sel_firma and are_masina_in_ctx)
+                else (["Firma din context", "Toate auditurile"] if sel_firma else ["Toate auditurile"])
+            ),
+            horizontal=True,
+            key="aud_hist_mod_ctx",
+        )
+
+        fh1, fh2 = st.columns([2, 3], vertical_alignment="bottom")
+        with fh1:
+            opts_firma = ["Toate firmele"] + list(firme_dict.keys())
+            default_f = sel_firma if mod_filtru_ctx != "Toate auditurile" and sel_firma in firme_dict else "Toate firmele"
+            idx_f = opts_firma.index(default_f) if default_f in opts_firma else 0
+            filtru_firma = st.selectbox(
+                "Filtrează după firmă",
+                options=opts_firma,
+                index=idx_f,
+                disabled=(mod_filtru_ctx != "Toate auditurile"),
+                key="aud_hist_filtru_firma",
+            )
+        with fh2:
+            filtru_txt = st.text_input(
+                "Caută după utilaj, nr. raport sau status",
+                key="aud_hist_filtru_txt",
+            ).strip().lower()
+
+        firma_tinta_id = (firma_obj or {}).get("id")
+        firma_tinta_norm = sel_firma.strip().lower()
+        masina_tinta_id = (match_masina or {}).get("id")
+        masina_tinta_norm = sel_masina.strip().lower()
+
+        lista_audit = AuditMasinaRepository.get_lista_audituri(limit=50) or []
+        audit_filtrate = []
+        for au in lista_audit:
+            r_fid = au.get("firma_id")
+            r_fnorm = str(au.get("firma_nume") or "").strip().lower()
+            r_mid = au.get("masina_id")
+            r_mnorm = str(au.get("masina_nume") or "").strip().lower()
+
+            if mod_filtru_ctx == "Context actual (Firmă + Utilaj)":
+                ok_ctx = (
+                    (firma_tinta_id is not None and r_fid == firma_tinta_id) or (bool(firma_tinta_norm) and r_fnorm == firma_tinta_norm)
+                ) and (
+                    (masina_tinta_id is not None and r_mid == masina_tinta_id) or (bool(masina_tinta_norm) and r_mnorm == masina_tinta_norm)
+                )
+            elif mod_filtru_ctx in ("Doar firma din context", "Firma din context"):
+                ok_ctx = (firma_tinta_id is not None and r_fid == firma_tinta_id) or (bool(firma_tinta_norm) and r_fnorm == firma_tinta_norm)
+            else:
+                ok_ctx = (filtru_firma == "Toate firmele") or (au.get("firma_nume") == filtru_firma)
+
+            blob = " ".join(
+                str(au.get(k) or "")
+                for k in ("id", "firma_nume", "masina_nume", "nr_raport", "status_general", "data_audit")
+            ).lower()
+            if ok_ctx and (not filtru_txt or filtru_txt in blob):
+                audit_filtrate.append(au)
+
+        if audit_filtrate:
+            for au in audit_filtrate:
                 au_id = int(au["id"])
                 este_inc_row = bool(au.get("este_incomplet", True))
                 tag_inc = " 🟡 [INCOMPLET]" if este_inc_row else " ✅ [COMPLET]"
@@ -577,6 +672,6 @@ def render_audit_masina() -> None:
                         args=(au_id,),
                     )
         else:
-            st.info("Nu există încă audituri înregistrate.")
+            st.info("Nu există audituri înregistrate care să corespundă filtrelor.")
 
-    _randare_modal_daca_e_activ(data_audit)
+    _randare_modal_daca_e_activ(data_audit, sel_firma or None, sel_masina or None, match_masina)

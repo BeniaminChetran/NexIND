@@ -15,9 +15,6 @@ from dotenv import load_dotenv
 from PIL import Image
 import streamlit as st
 import streamlit.components.v1 as components
-from utils.ui_context_bar import render_bara_context_global
-
-render_bara_context_global()
 
 
 load_dotenv()
@@ -515,12 +512,15 @@ CATEGORII_LISTA = list(MENIU_STRUCTURA.keys())
 
 if not _asigura_autentificare_sesiune():
     st.stop()
-
+    
 c_title, c_logout = st.columns([5.2, 0.8], vertical_alignment="center")
 with c_title:
     st.title("🛠️ NexInd CMMS")
 with c_logout:
     st.button("🚪 Log off", use_container_width=True, key="btn_app_log_off", on_click=_log_off)
+
+from utils.ui_context_bar import render_bara_context_global
+render_bara_context_global()
 
 st.markdown("---")
 

@@ -84,15 +84,42 @@ def reseteaza_context_selectie(*, doar_masina: bool = False) -> None:
     st.session_state["ctx_version"] = int(st.session_state.get("ctx_version", 0)) + 1
 
 
-def get_context_activ() -> tuple[str | None, int | None, str | None, int | None, int]:
+def get_context_activ() -> tuple[str | None, int | None, str | None, int | None, dict]:
+    """
+    Returnează contextul global activ sub forma:
+      (firma_nume, firma_id, masina_nume, masina_id, extra_dict)
+    """
     init_context_selectie()
-    return (
-        st.session_state.get("ctx_firma"),
-        st.session_state.get("ctx_firma_id"),
-        st.session_state.get("ctx_masina"),
-        st.session_state.get("ctx_masina_id"),
-        int(st.session_state.get("ctx_version", 0)),
-    )
+
+    firma = st.session_state.get("ctx_firma")
+    masina = st.session_state.get("ctx_masina")
+
+    firma_clean = firma.strip() if isinstance(firma, str) and firma.strip() else None
+    masina_clean = masina.strip() if isinstance(masina, str) and masina.strip() else None
+
+    def _to_int_or_none(val):
+        if val is None or val == "":
+            return None
+        try:
+            return int(val)
+        except (TypeError, ValueError):
+            return None
+
+    firma_id = _to_int_or_none(st.session_state.get("ctx_firma_id"))
+    masina_id = _to_int_or_none(st.session_state.get("ctx_masina_id"))
+
+    extra = {
+        "firma": firma_clean,
+        "firma_id": firma_id,
+        "masina": masina_clean,
+        "masina_id": masina_id,
+    }
+    return firma_clean, firma_id, masina_clean, masina_id, extra
+
+
+def get_context_activ_names() -> tuple[str | None, str | None]:
+    firma_clean, _, masina_clean, _, _ = get_context_activ()
+    return firma_clean, masina_clean
 
 
 def aplica_context_la_tab(
@@ -108,11 +135,6 @@ def aplica_context_la_tab(
     campo_masina: str = "sel_masina",
     sincronizeaza_la_schimbare: bool = True,
 ) -> None:
-    """
-    Aplică firma și mașina active din contextul global pe un tab/pagină.
-    Dacă `sincronizeaza_la_schimbare=True`, se reaplică automat ori de câte ori
-    utilizatorul schimbă contextul din bara globală (`ctx_version`).
-    """
     init_context_selectie()
     ver_curenta = int(st.session_state.get("ctx_version", 0))
     ver_key = f"_{tab_prefix}_ctx_version"

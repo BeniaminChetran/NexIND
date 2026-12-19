@@ -33,6 +33,7 @@ from repositories.structura_masina_repository import (
     StructuraMasinaRepository,
 )
 from utils.sectiune_masina_cmms import render_sectiune_cmms_masina
+from utils.context_selectie import get_context_activ
 
 OPT_FRECVENTE = tuple(
     getattr(config, "OPT_FRECVENTE_INTRETINERE", ("Lunară", "Trimestrială", "Semestrială", "Anuală"))
@@ -1457,20 +1458,49 @@ def render_masini():
     st.subheader("⚙️ Gestiune Mașini / Utilaje")
     _afiseaza_feedback()
 
+    firma_ctx, masina_ctx = get_context_activ()
+    if not firma_ctx:
+        st.info("ℹ️ Selectează o firmă din **Bara de context globală** de sus pentru a vedea sau gestiona utilajele.")
+        return
+
     firme_db = FirmeRepository.get_all() or []
     if not firme_db:
-        st.warning("⚠️ Adaugă mai întâi cel puțin o firmă din modulul **Firme**.")
+        st.warning("⚠️ Nu există firme înregistrate în baza de date.")
         return
 
-    firme_map = {f["nume_firma"]: f for f in firme_db if f.get("nume_firma")}
-    opt_firme = [PLACEHOLDER_FIRMA] + sorted(firme_map.keys(), key=lambda x: x.strip().lower())
-
-    sel_firma = st.selectbox("1. Selectează Firma", options=opt_firme, key="masini_sel_firma")
-    if sel_firma == PLACEHOLDER_FIRMA:
-        st.info("ℹ️ Alege o firmă pentru a vedea, edita sau adăuga utilaje.")
+    firma_ctx_norm = firma_ctx.strip().lower()
+    firma_obj = next(
+        (
+            f for f in firme_db
+            if str(f.get("nume_firma") or "").strip().lower() == firma_ctx_norm
+        ),
+        None,
+    )
+    if not firma_obj:
+        st.warning(f"⚠️ Firma din contextul global (**{firma_ctx}**) nu a fost găsită în nomenclator.")
         return
 
-    firma_id = int(firme_map[sel_firma]["id"])
+    firma_id = int(firma_obj["id"])
+    sel_firma = str(firma_obj.get("nume_firma") or firma_ctx).strip()
+
+    # Sincronizare opțională cu mașina din contextul global (o singură dată per firmă/mașină)
+    activ_key = f"masina_activa_{firma_id}"
+    sync_flag_key = f"_masini_ctx_sync_{firma_id}"
+    masina_ctx_norm = (masina_ctx or "").strip().lower()
+    if masina_ctx_norm and st.session_state.get(sync_flag_key) != masina_ctx_norm:
+        masini_firma = MasiniRepository.get_by_firma(firma_id) or []
+        match_m = next(
+            (
+                m for m in masini_firma
+                if str(m.get("denumire") or "").strip().lower() == masina_ctx_norm
+            ),
+            None,
+        )
+        if match_m is not None:
+            st.session_state[activ_key] = int(match_m["id"])
+        st.session_state[sync_flag_key] = masina_ctx_norm
+
+    st.caption(f"Firmă activă din context: **{sel_firma}**")
 
     st.markdown("---")
     _randare_formular_adaugare(firma_id)
