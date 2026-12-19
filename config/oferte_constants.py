@@ -1,5 +1,5 @@
 # -----------------------------------------
-# ----services/oferte_constants.py
+# ---- services/oferte_constants.py
 # -----------------------------------------
 
 import os
