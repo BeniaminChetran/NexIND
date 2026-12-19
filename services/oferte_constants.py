@@ -1,5 +1,5 @@
 # -----------------------------------------
-# ----services/oferte_constants.py
+# ---- services/oferte_constants.py
 # -----------------------------------------
 
 import os
@@ -41,6 +41,18 @@ COLS_OFERTA = [
     "Discount (%)",
     "Moneda",
     "Termen livrare",
+]
+
+# Fraze gata concepute pentru subsolul ofertei (MENȚIUNI / OBSERVAȚII în PDF)
+FRAZE_SUBSOL_OFERTA = [
+    "Prețurile nu includ TVA și sunt exprimate în moneda specificată în ofertă.",
+    "Termenul de livrare curge de la data confirmării ferme a comenzii (și, după caz, a plății avansului).",
+    "Piesele de schimb se aduc pe bază de comandă fermă și nu pot fi returnate.",
+    "Garanția pentru piesele furnizate și manopera efectuată este de 12 luni de la punerea în funcțiune, în condiții normale de exploatare.",
+    "Costurile de transport și deplasare se facturează conform devizului / distanței dus-întors, dacă nu sunt menționate separat.",
+    "Prezenta ofertă este valabilă conform termenului menționat; ulterior, prețurile și termenele de livrare pot fi actualizate.",
+    "Eventualele lucrări suplimentare constatate la demontare se vor executa doar cu acordul scris al beneficiarului.",
+    "Plata se efectuează prin ordin de plată, în contul menționat pe factură, la cursul BNR din ziua facturării (dacă este cazul).",
 ]
 
 # Configurare curs valutar & rețea
