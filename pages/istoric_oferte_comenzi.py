@@ -118,21 +118,9 @@ def _cb_schimba_status_oferta(oferta_id: int, select_key: str) -> None:
     try:
         updated = OferteRepository.update_status(oferta_id, status_nou)
         _construieste_df_istoric_oferte.clear()
-
         if updated == 0:
             _set_msg("warning", f"⚠️ Oferta #{oferta_id} nu a fost găsită în DB (0 rânduri actualizate).")
             return
-
-        try:
-            check_rec = OferteRepository.get_by_id(int(oferta_id))
-            st.session_state["_debug_last_status"] = (
-                int(oferta_id),
-                status_nou,
-                int(updated),
-                (check_rec or {}).get("status_oferta"),
-            )
-        except Exception as dbg_exc:
-            st.session_state["_debug_last_status"] = (int(oferta_id), status_nou, int(updated), f"ERR:{dbg_exc}")
 
         filtru_act = st.session_state.get("ist_of_status", "Toate")
         if filtru_act not in ("Toate", status_nou) and status_nou in STATUS_ISTORIC_OPTIUNI:
@@ -141,7 +129,6 @@ def _cb_schimba_status_oferta(oferta_id: int, select_key: str) -> None:
         _set_msg("success", f"✅ Statusul ofertei #{oferta_id} a fost actualizat la «{status_nou}».")
     except Exception as exc:
         _set_msg("error", f"⚠️ Nu s-a putut actualiza statusul ofertei #{oferta_id}: {exc}")
-
 
 def _cb_deschide_in_oferte(oferta_id: int) -> None:
     rec = OferteRepository.get_by_id(int(oferta_id))
@@ -426,9 +413,7 @@ def render_istoric_oferte_comenzi() -> None:
     st.title("📜 Istoric Oferte & Comenzi")
     _render_msg()
     
-    if st.session_state.get("_debug_last_status"):
-        st.caption(f"DEBUG status: {st.session_state['_debug_last_status']}")
-
+    
     tab_oferte, tab_comenzi = st.tabs([
         "📜 Istoric Oferte",
         "📦 Istoric Comenzi",
