@@ -23,6 +23,7 @@ from services.oferte_constants import (
 )
 from utils.context_selectie import aplica_context_la_tab
 
+STATUS_DEFAULT = "-- Alege status--"
 STATUS_ISTORIC_OPTIUNI = [
     STATUS_CIORNA,
     STATUS_SALVATA,
@@ -105,7 +106,7 @@ def _cb_refresh_istoric_oferte() -> None:
 
 
 def _cb_reset_filtre_oferte() -> None:
-    st.session_state["ist_of_status"] = "Toate"
+    st.session_state["ist_of_status"] = STATUS_DEFAULT
     st.session_state["ist_of_cautare"] = ""
     st.session_state["ist_of_use_dates"] = False
     st.session_state["ist_of_data_start"] = date.today() - timedelta(days=90)
@@ -125,8 +126,8 @@ def _cb_schimba_status_oferta(oferta_id: int, select_key: str) -> None:
             _set_msg("warning", f"⚠️ Oferta #{oferta_id} nu a fost găsită în DB (0 rânduri actualizate).")
             return
 
-        filtru_act = st.session_state.get("ist_of_status", "Toate")
-        if filtru_act not in ("Toate", status_nou) and status_nou in STATUS_ISTORIC_OPTIUNI:
+        filtru_act = st.session_state.get("ist_of_status", STATUS_DEFAULT)
+        if filtru_act not in (STATUS_DEFAULT, "Toate", status_nou) and status_nou in STATUS_ISTORIC_OPTIUNI:
             st.session_state["ist_of_status"] = status_nou
 
         st.toast(f"✅ Oferta #{oferta_id} -> «{status_nou}»")
@@ -178,9 +179,29 @@ def _cb_deschide_in_oferte(oferta_id: int) -> None:
     st.session_state["nav_submeniu_activ"] = "💼 Oferte de preț"
 
 
+@st.dialog("📄 Linii ofertă")
+def _dialog_linii_oferta(oferta_id: int, rec_sel: dict[str, Any], linii_sel: list[dict[str, Any]]) -> None:
+    mon_sel = str(rec_sel.get("moneda_oferta") or MONEDA_IMPLICITA)
+    tot_sel = float(rec_sel.get("total_general") or 0.0)
+    st.caption(
+        f"**Oferta #{oferta_id}** — {rec_sel.get('nume_firma') or '-'} | "
+        f"**Total:** {tot_sel:.2f} {mon_sel} | "
+        f"**TVA:** {float(rec_sel.get('cota_tva_pct') or 0.0):g}% | "
+        f"**Curs:** {float(rec_sel.get('curs_valutar') or 0.0):.4f}"
+    )
+    if linii_sel:
+        st.dataframe(pd.DataFrame(linii_sel), hide_index=True, width="stretch")
+    else:
+        st.info("Oferta nu are linii salvate în `linii_json`.")
+
+
 @st.dialog("🔎 Filtre avansate — Istoric Oferte")
 def _dialog_filtre_avansate() -> None:
-    use_dates = st.checkbox("Filtrează după dată", value=bool(st.session_state.get("ist_of_use_dates", False)), key="dlg_ist_use_dates")
+    use_dates = st.checkbox(
+        "Filtrează după dată",
+        value=bool(st.session_state.get("ist_of_use_dates", False)),
+        key="dlg_ist_use_dates",
+    )
     d_start = st.date_input(
         "De la",
         value=st.session_state.get("ist_of_data_start", date.today() - timedelta(days=90)),
@@ -220,7 +241,7 @@ def _render_tab_istoric_oferte() -> None:
 
     st.session_state.setdefault("ist_of_firma", "Toate firmele")
     st.session_state.setdefault("ist_of_masina", "Toate utilajele")
-    st.session_state.setdefault("ist_of_status", "Toate")
+    st.session_state.setdefault("ist_of_status", STATUS_DEFAULT)
     st.session_state.setdefault("ist_of_cautare", "")
     st.session_state.setdefault("ist_of_use_dates", False)
     st.session_state.setdefault("ist_of_data_start", date.today() - timedelta(days=90))
@@ -259,9 +280,9 @@ def _render_tab_istoric_oferte() -> None:
             key="ist_of_cautare",
         )
     with c_top2:
-        opt_status = ["Toate"] + STATUS_ISTORIC_OPTIUNI
+        opt_status = [STATUS_DEFAULT, "Toate"] + STATUS_ISTORIC_OPTIUNI
         if st.session_state["ist_of_status"] not in opt_status:
-            st.session_state["ist_of_status"] = "Toate"
+            st.session_state["ist_of_status"] = STATUS_DEFAULT
         sel_status = st.selectbox("Status", options=opt_status, key="ist_of_status")
     with c_top3:
         if st.button("🔎 Filtre", key="btn_ist_of_filtre_dlg", use_container_width=True):
@@ -273,6 +294,10 @@ def _render_tab_istoric_oferte() -> None:
             use_container_width=True,
             on_click=_cb_refresh_istoric_oferte,
         )
+
+    if sel_status == STATUS_DEFAULT:
+        st.info("Alege un **Status** (sau **Toate**) pentru a afișa lista și totalurile ofertelor.")
+        return
 
     use_dates = bool(st.session_state.get("ist_of_use_dates", False))
     d_start = st.session_state.get("ist_of_data_start", date.today() - timedelta(days=90))
@@ -378,7 +403,7 @@ def _render_tab_istoric_oferte() -> None:
     )
 
     with st.expander(
-        "🔎 Detalii ofertă, schimbare status & deschidere în editor",
+        "⚡ Acțiuni ofertă: status, linii & deschidere în editor",
         expanded=bool(st.session_state.get(_EXP_OPEN_KEY, False)),
     ):
         mapa_oferte = {
@@ -410,20 +435,16 @@ def _render_tab_istoric_oferte() -> None:
             st.caption(
                 f"**Total ofertă:** {tot_sel:.2f} {mon_sel} | "
                 f"**TVA:** {float(rec_sel.get('cota_tva_pct') or 0.0):g}% | "
-                f"**Curs:** {float(rec_sel.get('curs_valutar') or 0.0):.4f}"
+                f"**Curs:** {float(rec_sel.get('curs_valutar') or 0.0):.4f} | "
+                f"**Linii:** {len(linii_sel)}"
             )
-
-            if linii_sel:
-                st.dataframe(pd.DataFrame(linii_sel), hide_index=True, width="stretch")
-            else:
-                st.info("Oferta nu are linii salvate în `linii_json`.")
 
             status_act = str(rec_sel.get("status_oferta") or STATUS_SALVATA).strip()
             opts_st_act = list(dict.fromkeys([status_act] + STATUS_ISTORIC_OPTIUNI))
             st_key = f"ist_of_status_act_{oid_sel}"
             st.session_state.setdefault(st_key, status_act if status_act in opts_st_act else STATUS_SALVATA)
 
-            a1, a2, a3 = st.columns([1.6, 1.4, 1.6], vertical_alignment="bottom")
+            a1, a2, a3, a4 = st.columns([1.4, 1.2, 1.2, 1.6], vertical_alignment="bottom")
             with a1:
                 st.selectbox("Status nou ofertă", options=opts_st_act, key=st_key)
             with a2:
@@ -435,8 +456,16 @@ def _render_tab_istoric_oferte() -> None:
                     args=(oid_sel, st_key),
                 )
             with a3:
+                if st.button(
+                    "📄 Vezi liniile",
+                    key=f"btn_ist_of_lines_{oid_sel}",
+                    use_container_width=True,
+                ):
+                    st.session_state[_EXP_OPEN_KEY] = True
+                    _dialog_linii_oferta(oid_sel, rec_sel, linii_sel)
+            with a4:
                 st.button(
-                    "✏️ Deschide în Oferte de preț",
+                    "✏️ Deschide în Oferte",
                     type="primary",
                     key=f"btn_ist_of_open_editor_{oid_sel}",
                     use_container_width=True,
