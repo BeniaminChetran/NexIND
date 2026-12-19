@@ -21,8 +21,7 @@ def normalizeaza_text_cautare(val: str | None) -> str:
 
 
 def _clear_istoric_cache() -> None:
-    if hasattr(OferteRepository.list_istoric, "clear"):
-        OferteRepository.list_istoric.clear()
+    _fetch_istoric_oferte_cached.clear()
 
 
 @st.cache_data(ttl=ISTORIC_CACHE_TTL_SEC, show_spinner=False)
