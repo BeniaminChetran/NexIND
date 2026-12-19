@@ -427,7 +427,7 @@ def render_istoric_oferte_comenzi() -> None:
     _render_msg()
     
     if st.session_state.get("_debug_last_status"):
-    st.caption(f"DEBUG status: {st.session_state['_debug_last_status']}")
+        st.caption(f"DEBUG status: {st.session_state['_debug_last_status']}")
 
     tab_oferte, tab_comenzi = st.tabs([
         "📜 Istoric Oferte",
