@@ -117,23 +117,28 @@ def _cb_schimba_status_oferta(oferta_id: int, select_key: str) -> None:
     status_nou = str(st.session_state.get(select_key) or STATUS_SALVATA).strip()
     try:
         updated = OferteRepository.update_status(oferta_id, status_nou)
-        
-        check_rec = OferteRepository.get_by_id(int(oferta_id))
-        st.session_state["_debug_last_status"] = (
-            oferta_id,
-            status_nou,
-            updated,
-            (check_rec or {}).get("status_oferta"),
-        )
-        
         _construieste_df_istoric_oferte.clear()
+
         if updated == 0:
             _set_msg("warning", f"⚠️ Oferta #{oferta_id} nu a fost găsită în DB (0 rânduri actualizate).")
-        else:
-            filtru_act = st.session_state.get("ist_of_status", "Toate")
-            if filtru_act not in ("Toate", status_nou) and status_nou in STATUS_ISTORIC_OPTIUNI:
-                st.session_state["ist_of_status"] = status_nou
-            _set_msg("success", f"✅ Statusul ofertei #{oferta_id} a fost actualizat la «{status_nou}».")
+            return
+
+        try:
+            check_rec = OferteRepository.get_by_id(int(oferta_id))
+            st.session_state["_debug_last_status"] = (
+                int(oferta_id),
+                status_nou,
+                int(updated),
+                (check_rec or {}).get("status_oferta"),
+            )
+        except Exception as dbg_exc:
+            st.session_state["_debug_last_status"] = (int(oferta_id), status_nou, int(updated), f"ERR:{dbg_exc}")
+
+        filtru_act = st.session_state.get("ist_of_status", "Toate")
+        if filtru_act not in ("Toate", status_nou) and status_nou in STATUS_ISTORIC_OPTIUNI:
+            st.session_state["ist_of_status"] = status_nou
+
+        _set_msg("success", f"✅ Statusul ofertei #{oferta_id} a fost actualizat la «{status_nou}».")
     except Exception as exc:
         _set_msg("error", f"⚠️ Nu s-a putut actualiza statusul ofertei #{oferta_id}: {exc}")
 
@@ -420,6 +425,9 @@ def _render_tab_istoric_comenzi() -> None:
 def render_istoric_oferte_comenzi() -> None:
     st.title("📜 Istoric Oferte & Comenzi")
     _render_msg()
+    
+    if st.session_state.get("_debug_last_status"):
+    st.caption(f"DEBUG status: {st.session_state['_debug_last_status']}")
 
     tab_oferte, tab_comenzi = st.tabs([
         "📜 Istoric Oferte",
