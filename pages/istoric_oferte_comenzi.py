@@ -117,6 +117,15 @@ def _cb_schimba_status_oferta(oferta_id: int, select_key: str) -> None:
     status_nou = str(st.session_state.get(select_key) or STATUS_SALVATA).strip()
     try:
         updated = OferteRepository.update_status(oferta_id, status_nou)
+        
+        check_rec = OferteRepository.get_by_id(int(oferta_id))
+        st.session_state["_debug_last_status"] = (
+            oferta_id,
+            status_nou,
+            updated,
+            (check_rec or {}).get("status_oferta"),
+        )
+        
         _construieste_df_istoric_oferte.clear()
         if updated == 0:
             _set_msg("warning", f"⚠️ Oferta #{oferta_id} nu a fost găsită în DB (0 rânduri actualizate).")
