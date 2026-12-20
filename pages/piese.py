@@ -353,7 +353,7 @@ def _configurare_coloane_editor(col_ui_list: list[str], ui_to_db: dict[str, str]
 
 @st.fragment
 def render_catalog_general_piese(acces_permis: bool):
-    st.subheader("📦 Catalog General Piese (Adăugare, Editare & Ștergere)")
+    st.subheader("📦 Catalog General Piese (Editare & Ștergere)")
     st.caption(
         "Poți **edita** sau **goli** orice celulă, **adăuga** rânduri noi la finalul tabelului sau **șterge** repere "
         "(prin bifa `🗑️ Șterge`), apoi apeși **Salvează Modificările**."
@@ -685,13 +685,13 @@ def render_piese():
     acces_permis = _are_acces_preturi_si_furnizori()
     masini_all = MasiniRepository.get_all() or []
 
-    tab_catalog, tab_nou = st.tabs([
-        "📦 Catalog General Piese",
+    tab_nou, tab_catalog = st.tabs([
         "➕ Adaugă Piesă Nouă",
+        "📦 Catalog General Piese",
     ])
-
-    with tab_catalog:
-        render_catalog_general_piese(acces_permis)
 
     with tab_nou:
         render_adaugare_piesa_noua(masini_all, acces_permis)
+
+    with tab_catalog:
+        render_catalog_general_piese(acces_permis)

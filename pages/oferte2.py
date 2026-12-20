@@ -2,7 +2,6 @@
 # ---- pages/oferte.py
 # -----------------------------------------
 
-import binascii
 from datetime import date, datetime
 import json
 from typing import Any
@@ -92,6 +91,19 @@ def _extrage_info_masina(masina_obj: dict[str, Any] | None) -> tuple[str, float 
 @st.cache_data(ttl=CURS_CACHE_TTL_SEC)
 def _get_curs_bnr_cached() -> float | None:
     return fetch_curs_bnr_live()
+
+
+def obtine_curs_bnr() -> float | None:
+    """Compatibilitate cu importul din Calculator Prețuri Vânzare."""
+    curs = _get_curs_bnr_cached()
+    if curs and float(curs) > 0:
+        return float(curs)
+    curs_state = st.session_state.get("oferta_2_curs_valutar")
+    try:
+        val = float(curs_state)
+        return val if val > 0 else None
+    except (TypeError, ValueError):
+        return None
 
 
 @st.cache_data(ttl=DATE_PAGINA_CACHE_TTL_SEC)
@@ -670,71 +682,53 @@ def _proceseaza_salvare_si_actiune(**kwargs: Any) -> None:
             st.session_state["oferta_msg_info"] = None
     except Exception as exc:
         st.session_state["oferta_msg_info"] = ("error", f"⚠️ Eroare PDF: {exc}")
-
-
-def _declanseaza_tab_nou_pdf(pdf_bytes: bytes, nume_fisier: str, trigger_id: int) -> None:
-    pdf_b64 = binascii.b2a_base64(pdf_bytes, newline=False).decode("ascii")
-    nume_curat = str(nume_fisier or NUME_FISIER_PDF_IMPLICIT).replace('"', "").replace("'", "")
-    html_code = f"""
-    <div id="pdf_tab_trigger_{trigger_id}" style="display:flex; align-items:center; gap:10px; margin: 4px 0 10px 0;">
-      <a id="pdf_tab_link_{trigger_id}" href="#" target="_blank" rel="noopener"
-         style="display:inline-block; padding:6px 12px; border-radius:6px;
-                background:#1E293B; color:#FFFFFF; text-decoration:none; font-size:14px;">
-        🔗 Deschide {nume_curat} în tab nou
-      </a>
-    </div>
-    <script>
-      (function() {{
-        const b64 = "{pdf_b64}";
-        const byteChars = atob(b64);
-        const byteNumbers = new Array(byteChars.length);
-        for (let i = 0; i < byteChars.length; i++) byteNumbers[i] = byteChars.charCodeAt(i);
-        const blob = new Blob([new Uint8Array(byteNumbers)], {{ type: "application/pdf" }});
-        const url = URL.createObjectURL(blob);
-        const linkEl = document.getElementById("pdf_tab_link_{trigger_id}");
-        if (linkEl) linkEl.href = url;
-        window.open(url, "_blank", "noopener");
-      }})();
-    </script>
-    """
-    components.html(html_code, height=48)
-
-
-def _afiseaza_pdf_in_pagina_si_tab_nou(pdf_bytes: bytes, nume_fisier: str) -> None:
-    nume_curat = str(nume_fisier or NUME_FISIER_PDF_IMPLICIT).replace('"', "").replace("'", "")
+       
+def _afiseaza_pdf_nativ(pdf_bytes: bytes, nume_fisier: str) -> None:
+    import base64
+    nume_curat = str(nume_fisier or NUME_FISIER_PDF_IMPLICIT).replace("\\", "").replace('"', "").replace("'", "")
     trigger_id = int(st.session_state.get("oferta_pdf_trigger_tab", 0))
 
-    c_dl, c_info = st.columns([1.4, 3.6], vertical_alignment="center")
-    with c_dl:
-        st.download_button(
-            label=f"⬇️ Descarcă {nume_curat}",
-            data=pdf_bytes,
-            file_name=nume_curat,
-            mime="application/pdf",
-            key=f"dl_pdf_{nume_curat}_{trigger_id}",
-            use_container_width=True,
-        )
-    with c_info:
-        _declanseaza_tab_nou_pdf(pdf_bytes, nume_curat, trigger_id)
+    # Buton nativ Streamlit (gest real al utilizatorului -> descarcă în Downloads -> Firefox deschide tab nou)
+    st.download_button(
+        label=f"📥 Deschide / Descarcă {nume_curat} în tab nou",
+        data=pdf_bytes,
+        file_name=nume_curat,
+        mime="application/pdf",
+        key=f"dl_pdf_oferta_{trigger_id}",
+        use_container_width=True,
+    )
+
+    # Încercare o singură dată per generare (fără window.open, deci fără banner pop-up blocat)
+    last_auto = int(st.session_state.get("oferta_pdf_last_auto_dl", -1))
+    if last_auto != trigger_id:
+        st.session_state["oferta_pdf_last_auto_dl"] = trigger_id
+        b64 = base64.b64encode(pdf_bytes).decode("ascii")
+        html = f"""
+        <script>
+          (function() {{
+            const b64 = "{b64}";
+            const bin = atob(b64);
+            const arr = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+            const blob = new Blob([arr], {{ type: "application/pdf" }});
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = "{nume_curat}";
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
+          }})();
+        </script>
+        """
+        components.html(html, height=0, width=0)
 
     if hasattr(st, "pdf"):
         try:
-            st.pdf(pdf_bytes, height=820, key=f"pdf_viewer_{nume_curat}_{trigger_id}")
-            return
+            st.pdf(pdf_bytes, height=780, key=f"pdf_viewer_{nume_curat}_{trigger_id}")
         except Exception:
             pass
-
-    pdf_b64 = binascii.b2a_base64(pdf_bytes, newline=False).decode("ascii")
-    iframe_html = f"""
-    <iframe
-        src="data:application/pdf;base64,{pdf_b64}"
-        width="100%"
-        height="820"
-        style="border: 1px solid #334155; border-radius: 8px;"
-        type="application/pdf">
-    </iframe>
-    """
-    components.html(iframe_html, height=840, scrolling=True)
 
 
 def _render_header_si_sesiune(firma_obj: dict[str, Any], masina_selectata: str, data_oferta_str: str) -> None:
@@ -1105,7 +1099,8 @@ def render_oferte() -> None:
 
     if st.session_state.get("oferta_pdf_deschis") and st.session_state.get("oferta_pdf_bytes"):
         nume_fisier_pdf = st.session_state.get("oferta_pdf_nume_fisier") or NUME_FISIER_PDF_IMPLICIT
+        trigger_id = int(st.session_state.get("oferta_pdf_trigger_tab", 0))
         c_info, c_cls = st.columns([4.5, 1.0], vertical_alignment="center")
         c_info.success(f"✅ PDF generat: **{nume_fisier_pdf}**")
         c_cls.button("✖️ Închide", key="btn_inchide_pdf_oferta", use_container_width=True, on_click=_cb_inchide_pdf)
-        _afiseaza_pdf_in_pagina_si_tab_nou(st.session_state["oferta_pdf_bytes"], nume_fisier_pdf)
+        _afiseaza_pdf_nativ(st.session_state["oferta_pdf_bytes"], nume_fisier_pdf)

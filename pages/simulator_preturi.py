@@ -9,23 +9,55 @@ from repositories.masini_repository import MasiniRepository
 from repositories.piese_repository import PieseRepository
 from repositories.tarife_repository import TarifeRepository
 from repositories.setari_repository import SetariRepository
-from pages.oferte import (
-    obtine_curs_bnr,
-    converteste_in_moneda_oferta,
-    normalizeaza_um,
-    este_ore_transport,
-    MAX_ORE_TRANSPORT_ZI,
-)
+from services.curs_bnr import actualizeaza_curs_bnr, converteste_valuta, obtine_curs_bnr
+from services.oferte_calculator import parseaza_moneda_um
+
+MAX_ORE_TRANSPORT_ZI = 8.0
+
+
+def _converteste_in_moneda_sim(
+    suma: float,
+    moneda_sursa: str,
+    moneda_tinta: str,
+    curs_eur_ron: float | None,
+) -> float:
+    ok, val = converteste_valuta(
+        suma,
+        moneda_sursa,
+        moneda_tinta,
+        curs_eur_ron=curs_eur_ron,
+    )
+    return val if ok else round(float(suma or 0.0), 2)
+
+
+def _normalizeaza_um_sim(moneda_um: str) -> str:
+    _, um = parseaza_moneda_um(moneda_um or "")
+    um_low = str(um or "buc").strip().lower()
+    if um_low in ("ora", "ore", "h", "hr"):
+        return "ore"
+    if um_low in ("buc", "bucata", "bucăți"):
+        return "buc"
+    return um_low or "buc"
+
+
+def _este_ore_transport_sim(descriere: str) -> bool:
+    txt = str(descriere or "").lower()
+    return "transport" in txt and ("ora" in txt or "ore" in txt or "deplas" in txt)
+
 
 def render_simulator_preturi():
     st.subheader("🧮 Calculator Rapid Prețuri Vânzare (Piese & Servicii)")
     st.caption(
         "Simulează instantaneu prețul de vânzare pentru unul sau mai multe produse/servicii "
-        "(cu grila utilajului, conversie EUR/RON la curs BNR și TVA), fără a salva o ofertă."
+        "(cu grila utilajului din contextul global, conversie EUR/RON la curs BNR și TVA), fără a salva o ofertă."
     )
 
     firme_list = FirmeRepository.get_all()
-    firme_dict = {f["nume_firma"]: f for f in firme_list}
+    firme_dict = {
+        str(f.get("nume_firma") or "").strip(): f
+        for f in firme_list
+        if str(f.get("nume_firma") or "").strip()
+    }
     piese_catalog = PieseRepository.get_all()
     tarife_disponibile = TarifeRepository.get_all()
     setari_firma = SetariRepository.get_setari()
@@ -37,7 +69,23 @@ def render_simulator_preturi():
         else 35.0
     )
 
-    if "sim_curs_bnr" not in st.session_state:
+    # Context global (setat din bara globală de sus)
+    ctx_firma = str(st.session_state.get("ctx_firma") or "").strip()
+    ctx_masina = str(st.session_state.get("ctx_masina") or "").strip()
+
+    client_obj = firme_dict.get(ctx_firma) if ctx_firma else None
+    if client_obj is not None:
+        val_adaos_firma = client_obj.get("adaos_comercial")
+        if val_adaos_firma is not None and str(val_adaos_firma).strip() != "":
+            adaos_aplicat = float(val_adaos_firma)
+        else:
+            adaos_aplicat = adaos_implicit_db
+        masini_firma = MasiniRepository.get_by_firma(client_obj["id"]) or []
+    else:
+        adaos_aplicat = adaos_implicit_db
+        masini_firma = []
+
+    if "sim_curs_bnr" not in st.session_state or st.session_state["sim_curs_bnr"] is None:
         st.session_state["sim_curs_bnr"] = obtine_curs_bnr()
     if "df_sim_cos" not in st.session_state:
         st.session_state["df_sim_cos"] = pd.DataFrame(
@@ -55,23 +103,13 @@ def render_simulator_preturi():
     if "sim_editor_counter" not in st.session_state:
         st.session_state["sim_editor_counter"] = 0
 
-    # 1. Parametri generali de calcul — adaosul provine strict din DB (firme.adaos_comercial sau setari.adaos_comercial_implicit) și rămâne complet invizibil
-    c_top1, c_top2 = st.columns([2.5, 1.5], vertical_alignment="bottom")
+    # 1. Parametri generali de calcul (fără dropdown duplicat pentru client)
+    c_top1, c_top2 = st.columns([2.5, 1.5], vertical_alignment="center")
     with c_top1:
-        opt_firme = ["-- Client Standard --"] + list(firme_dict.keys())
-        sel_firma_sim = st.selectbox("Client (opțional, pentru utilaje și tarifare dedicată)", options=opt_firme, key="sim_sel_firma")
-        if sel_firma_sim != "-- Client Standard --":
-            client_obj = firme_dict[sel_firma_sim]
-            val_adaos_firma = client_obj.get("adaos_comercial")
-            if val_adaos_firma is not None and str(val_adaos_firma).strip() != "":
-                adaos_aplicat = float(val_adaos_firma)
-            else:
-                adaos_aplicat = adaos_implicit_db
-            masini_firma = MasiniRepository.get_by_firma(client_obj["id"])
+        if client_obj is not None:
+            st.info(f"🏢 Client activ din context: **{ctx_firma}**")
         else:
-            adaos_aplicat = adaos_implicit_db
-            masini_firma = []
-
+            st.info("🏢 Client activ din context: **Standard** (selectează o firmă în bara globală pentru utilaje dedicate)")
     with c_top2:
         moneda_finala = st.selectbox("Monedă afișare preț final", options=["EUR", "RON"], index=0, key="sim_moneda_finala")
 
@@ -79,32 +117,39 @@ def render_simulator_preturi():
     grila_activa = None
     with c_sub1:
         if masini_firma:
-            masini_dict = {m["denumire"]: m for m in masini_firma}
+            masini_dict = {str(m.get("denumire") or "").strip(): m for m in masini_firma if str(m.get("denumire") or "").strip()}
+            opt_masini = ["-- Toate grilele --"] + list(masini_dict.keys())
+            default_idx = opt_masini.index(ctx_masina) if ctx_masina in opt_masini else 0
             sel_m_sim = st.selectbox(
                 "Utilaj client (detectează automat Grila A / B)",
-                options=["-- Toate grilele --"] + list(masini_dict.keys()),
-                key="sim_sel_masina"
+                options=opt_masini,
+                index=default_idx,
+                key="sim_sel_masina",
             )
             if sel_m_sim != "-- Toate grilele --":
                 grila_activa = MasiniRepository.determina_grila_efectiva(masini_dict[sel_m_sim])
                 st.caption(f"💶 Grilă activă utilaj: **{grila_activa}**")
         else:
-            st.caption("ℹ️ Selectează o firmă pentru a filtra automat după grila utilajului.")
+            st.caption("ℹ️ Selectează o firmă în bara de context globală pentru a filtra automat după grila utilajului.")
 
     with c_sub2:
+        curs_val = st.session_state.get("sim_curs_bnr")
+        curs_default = float(curs_val) if curs_val is not None else 0.0
         curs_sim = st.number_input(
             "Curs BNR (1 EUR = X RON)",
-            value=float(st.session_state["sim_curs_bnr"]),
+            min_value=0.0,
+            value=curs_default,
             step=0.0001,
             format="%.4f",
-            key="sim_input_curs"
+            key="sim_input_curs",
         )
         st.session_state["sim_curs_bnr"] = curs_sim
 
     with c_sub3:
         if st.button("🔄 Curs BNR", key="sim_btn_bnr", use_container_width=True):
-            obtine_curs_bnr.clear()
-            st.session_state["sim_curs_bnr"] = obtine_curs_bnr()
+            curs_nou = actualizeaza_curs_bnr(forta_refresh=True)
+            if curs_nou is not None:
+                st.session_state["sim_curs_bnr"] = curs_nou
             st.rerun()
 
     st.markdown("---")
@@ -121,7 +166,11 @@ def render_simulator_preturi():
 
         cp1, cp2, cp3 = st.columns([3, 1, 1.2], vertical_alignment="bottom")
         with cp1:
-            sel_p_sim = st.selectbox("Alege piesa din catalog", options=["-- Selectează piesa --"] + list(piese_dict.keys()), key="sim_sel_piesa")
+            sel_p_sim = st.selectbox(
+                "Alege piesa din catalog",
+                options=["-- Selectează piesa --"] + list(piese_dict.keys()),
+                key="sim_sel_piesa",
+            )
         with cp2:
             cant_p_sim = st.number_input("Cantitate", min_value=0.01, value=1.0, step=1.0, key="sim_cant_piesa")
         with cp3:
@@ -134,7 +183,7 @@ def render_simulator_preturi():
                 val_src = "RON"
             pret_ach = float(p_obj.get("pret_achizitie") or 0.0)
             pret_vanz_src = round(pret_ach * (1.0 + adaos_aplicat / 100.0), 2)
-            pret_unit_final = converteste_in_moneda_oferta(pret_vanz_src, val_src, moneda_finala, curs_sim)
+            pret_unit_final = _converteste_in_moneda_sim(pret_vanz_src, val_src, moneda_finala, curs_sim)
             val_fara_tva = round(pret_unit_final * float(cant_p_sim), 2)
             val_cu_tva = round(val_fara_tva * (1.0 + cota_tva_procent / 100.0), 2)
 
@@ -152,7 +201,7 @@ def render_simulator_preturi():
                     "UM": "buc",
                     "Cantitate": float(cant_p_sim),
                     "Pret Unitar": pret_vanz_src,
-                    "Moneda": val_src
+                    "Moneda": val_src,
                 }])
                 st.session_state["df_sim_cos"] = pd.concat([st.session_state["df_sim_cos"], rand_nou], ignore_index=True)
                 st.session_state["sim_editor_counter"] += 1
@@ -175,7 +224,11 @@ def render_simulator_preturi():
 
         cs1, cs2, cs3 = st.columns([3, 1, 1.2], vertical_alignment="bottom")
         with cs1:
-            sel_t_sim = st.selectbox("Alege serviciul / tariful", options=["-- Selectează serviciul --"] + list(tarife_dict.keys()), key="sim_sel_tarif")
+            sel_t_sim = st.selectbox(
+                "Alege serviciul / tariful",
+                options=["-- Selectează serviciul --"] + list(tarife_dict.keys()),
+                key="sim_sel_tarif",
+            )
         with cs2:
             cant_t_sim = st.number_input("Cantitate", min_value=0.01, value=1.0, step=0.5, key="sim_cant_tarif")
         with cs3:
@@ -186,13 +239,13 @@ def render_simulator_preturi():
             pret_t_baza = round(float(t_obj["pret"]), 2)
             mon_um_brut = str(t_obj.get("moneda_um") or "RON").upper()
             mon_t_src = "EUR" if "EUR" in mon_um_brut else "RON"
-            um_t = normalizeaza_um(mon_um_brut)
+            um_t = _normalizeaza_um_sim(mon_um_brut)
 
-            pret_t_final = converteste_in_moneda_oferta(pret_t_baza, mon_t_src, moneda_finala, curs_sim)
+            pret_t_final = _converteste_in_moneda_sim(pret_t_baza, mon_t_src, moneda_finala, curs_sim)
             val_t_fara_tva = round(pret_t_final * float(cant_t_sim), 2)
             val_t_cu_tva = round(val_t_fara_tva * (1.0 + cota_tva_procent / 100.0), 2)
 
-            if este_ore_transport(t_obj["descriere"]) and float(cant_t_sim) > MAX_ORE_TRANSPORT_ZI:
+            if _este_ore_transport_sim(t_obj["descriere"]) and float(cant_t_sim) > MAX_ORE_TRANSPORT_ZI:
                 st.warning(f"⚠️ Atenție: limita maximă pentru ore de transport este {int(MAX_ORE_TRANSPORT_ZI)} ore/zi.")
 
             ms1, ms2, ms3 = st.columns(3)
@@ -207,7 +260,7 @@ def render_simulator_preturi():
                     "UM": um_t,
                     "Cantitate": float(cant_t_sim),
                     "Pret Unitar": pret_t_baza,
-                    "Moneda": mon_t_src
+                    "Moneda": mon_t_src,
                 }])
                 st.session_state["df_sim_cos"] = pd.concat([st.session_state["df_sim_cos"], rand_t_nou], ignore_index=True)
                 st.session_state["sim_editor_counter"] += 1
@@ -233,13 +286,18 @@ def render_simulator_preturi():
         column_config={
             "Tip": st.column_config.SelectboxColumn("Tip", options=["Piesă", "Serviciu"], default="Piesă", width="small"),
             "Descriere": st.column_config.TextColumn("Denumire Produs / Serviciu", width="large"),
-            "UM": st.column_config.SelectboxColumn("UM", options=["buc", "ore", "set", "ml", "kg", "km", "intervenție", "proiect"], default="buc", width="small"),
+            "UM": st.column_config.SelectboxColumn(
+                "UM",
+                options=["buc", "ore", "set", "ml", "kg", "km", "intervenție", "proiect"],
+                default="buc",
+                width="small",
+            ),
             "Cantitate": st.column_config.NumberColumn("Cantitate", min_value=0.0, format="%.2f", default=1.0, width="small"),
             "Pret Unitar": st.column_config.NumberColumn("Preț Vânzare", min_value=0.0, format="%.2f", default=0.0, width="small"),
             "Moneda": st.column_config.SelectboxColumn("Moneda", options=["RON", "EUR"], default="EUR", width="small"),
         },
         key=f"sim_editor_{st.session_state['sim_editor_counter']}",
-        use_container_width=True
+        use_container_width=True,
     )
 
     if not df_sim_editat.empty:
@@ -249,7 +307,7 @@ def render_simulator_preturi():
             c_val = float(pd.to_numeric(r.get("Cantitate"), errors="coerce") or 0.0)
             p_val = float(pd.to_numeric(r.get("Pret Unitar"), errors="coerce") or 0.0)
             m_val = str(r.get("Moneda") or "RON").strip().upper()
-            p_conv = converteste_in_moneda_oferta(p_val, m_val, moneda_finala, curs_sim)
+            p_conv = _converteste_in_moneda_sim(p_val, m_val, moneda_finala, curs_sim)
             sub_sim += round(c_val * p_conv, 2)
 
         sub_sim = round(sub_sim, 2)
@@ -259,5 +317,5 @@ def render_simulator_preturi():
         st.success(
             f"💰 **TOTAL SIMULARE ({moneda_finala}):** **{sub_sim:,.2f} {moneda_finala}** fără TVA | "
             f"TVA ({cota_tva_procent:g}%): **{tva_sim:,.2f} {moneda_finala}** | "
-            f"**TOTAL FINAL CU TVA: {tot_sim:,.2f} {moneda_finala}** (curs BNR: {curs_sim:.4f})"
+            f"**TOTAL FINAL CU TVA: {tot_sim:,.2f} {moneda_finala}** (curs BNR: {curs_sim:.4f} RON/EUR)"
         )

@@ -1,5 +1,5 @@
 # -----------------------------------------
-# ---- app.py (Meniu 2 Niveluri - Optimizat)
+# ---- app.py (Meniu Mobil/Tabletă + Curs BNR post-login)
 # -----------------------------------------
 
 import base64
@@ -8,13 +8,14 @@ import hmac
 import importlib
 import json
 import os
-import time
 import traceback
 
 from dotenv import load_dotenv
 from PIL import Image
 import streamlit as st
 import streamlit.components.v1 as components
+
+from services.curs_bnr import verifica_si_cere_curs_bnr_post_login
 
 
 load_dotenv()
@@ -71,10 +72,74 @@ if ANDROID_LOGO_B64 is not None:
 st.markdown(
     """
     <style>
+    :root {
+        --nexind-font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    html, body, [class*="css"], .stMarkdown, .stTextInput input,
+    .stSelectbox div, .stTextArea textarea, [data-testid="stHeader"] {
+        font-family: var(--nexind-font) !important;
+        font-size: 1.05rem !important;
+        line-height: 1.45 !important;
+    }
+    h1, [data-testid="stHeading"] h1 {
+        font-size: 2.25rem !important;
+    }
+    h2, h3, [data-testid="stSubheader"] {
+        font-size: 1.5rem !important;
+    }
     [data-testid="stSidebar"],
     [data-testid="stSidebarCollapsedControl"],
     [data-testid="collapsedControl"] {
         display: none !important;
+    }
+    /* Ascunde checkbox-ul "Timpi" dacă este randat din sub-module */
+    [data-testid="stCheckbox"]:has(label:has-text("Timpi")) {
+        display: none !important;
+    }
+    /* Golden rules: ierarhie clară, suprafețe curate, aliniere compactă */
+    .nexind-nav-label {
+        font-size: 0.9rem !important;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        opacity: 0.78;
+        margin: 10px 0 6px 0;
+    }
+    .nexind-context-wrap {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        border-radius: 10px;
+        background: rgba(15, 23, 42, 0.35);
+    }
+    .nexind-context-caption {
+        font-size: 1.02rem !important;
+        font-weight: 600;
+        opacity: 0.9;
+        white-space: nowrap;
+    }
+    div[data-testid="stPills"] > div {
+        flex-wrap: nowrap !important;
+        overflow-x: auto !important;
+        padding-bottom: 4px;
+        gap: 6px;
+        -webkit-overflow-scrolling: touch;
+    }
+    div[data-testid="stPills"] button {
+        white-space: nowrap !important;
+        flex: 0 0 auto !important;
+        font-size: 1rem !important;
+        font-weight: 500 !important;
+        border-radius: 8px !important;
+    }
+    .stButton > button,
+    [data-testid="stPopover"] > button {
+        border-radius: 8px !important;
+        font-size: 1rem !important;
+        font-weight: 500 !important;
+        white-space: nowrap !important;
     }
     </style>
     """,
@@ -157,29 +222,42 @@ def _incarca_handler_pagina(module_path: str, func_name: str):
 
 
 # ---------------------------------------------------------
-# PERSISTENȚĂ SESIUNE PE DISPOZITIV (LOCALSTORAGE + URL)
+# PERSISTENȚĂ SESIUNE (PAROLĂ ACCES PROGRAM DIN DB)
 # ---------------------------------------------------------
 
-def _obtine_parola_sesiune() -> str:
+def _obtine_parola_acces_program() -> str:
     try:
         from repositories.setari_repository import SetariRepository
         setari = SetariRepository.get_setari() or {}
-        return str(setari.get("pass") or "").strip()
+        return str(setari.get("parola_acces_program") or "").strip()
     except Exception:
         return str(os.getenv("DASHBOARD_PASS") or "").strip()
+
+
+def _obtine_parola_blocare_sistem() -> str:
+    try:
+        from repositories.setari_repository import SetariRepository
+        setari = SetariRepository.get_setari() or {}
+        return str(
+            setari.get("parola_blocare_sistem")
+            or setari.get("pass")
+            or ""
+        ).strip()
+    except Exception:
+        return ""
 
 
 def _obtine_cheie_sesiune() -> bytes:
     secret = str(os.getenv("SESSION_SECRET_KEY") or "").strip()
     if not secret:
-        parola = _obtine_parola_sesiune()
+        parola = _obtine_parola_acces_program()
         secret = f"nexind-cmms-session-{parola or 'default'}"
     return secret.encode("utf-8")
 
 
 def _genereaza_token_sesiune(zile_valabilitate: int = SESSION_TTL_DAYS) -> str:
     payload = {
-        "exp": int(time.time()) + int(zile_valabilitate * 86400),
+        "exp": int(os.environ.get("NEXIND_NOW_OVERRIDE", 0)) or int(__import__("time").time()) + int(zile_valabilitate * 86400),
         "v": 1,
     }
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -208,7 +286,7 @@ def _valideaza_token_sesiune(token: str | None) -> bool:
         padding = "=" * (-len(b64_payload) % 4)
         payload_json = base64.urlsafe_b64decode((b64_payload + padding).encode("ascii")).decode("utf-8")
         payload = json.loads(payload_json)
-        return int(payload.get("exp") or 0) > int(time.time())
+        return int(payload.get("exp") or 0) > int(__import__("time").time())
     except Exception:
         return False
 
@@ -286,23 +364,17 @@ def _asigura_autentificare_sesiune() -> bool:
         _sincronizeaza_local_storage(token_de_salvat=pending_token)
 
     if st.session_state.get("sesiune_logata", False):
-        st.session_state["is_unlocked"] = True
-        st.session_state["preturi_deblocate"] = True
         return True
 
-    parola_salvata = _obtine_parola_sesiune()
-    if not parola_salvata:
+    parola_acces = _obtine_parola_acces_program()
+    if not parola_acces:
         st.session_state["sesiune_logata"] = True
-        st.session_state["is_unlocked"] = True
-        st.session_state["preturi_deblocate"] = True
         return True
 
     if not st.session_state.get("logout_explicit", False):
         token_url = st.query_params.get("s")
         if _valideaza_token_sesiune(token_url):
             st.session_state["sesiune_logata"] = True
-            st.session_state["is_unlocked"] = True
-            st.session_state["preturi_deblocate"] = True
             st.session_state["_pending_save_token"] = token_url
             return True
 
@@ -318,19 +390,17 @@ def _asigura_autentificare_sesiune() -> bool:
 
     st.title("🛠️ NexInd CMMS")
     st.caption(
-        f"Autentificare persistentă pe dispozitiv ({SESSION_TTL_DAYS} zile). "
-        "Rămâi conectat când blochezi ecranul sau bagi aplicația în bară, până la **Log off**."
+        f"Autentificare acces program ({SESSION_TTL_DAYS} zile). "
+        "Rămâi conectat până la **Log off**."
     )
 
     with st.form("form_login_sesiune_unica", clear_on_submit=True):
-        parola_introdusa = st.text_input("Parolă acces", type="password")
+        parola_introdusa = st.text_input("Parolă acces program", type="password")
         tine_minte = st.checkbox(f"Ține-mă conectat pe acest dispozitiv ({SESSION_TTL_DAYS} zile)", value=True)
         submit_login = st.form_submit_button("🔓 Intră în aplicație", type="primary")
         if submit_login:
-            if parola_introdusa == parola_salvata:
+            if parola_introdusa == parola_acces:
                 st.session_state["sesiune_logata"] = True
-                st.session_state["is_unlocked"] = True
-                st.session_state["preturi_deblocate"] = True
                 st.session_state["logout_explicit"] = False
                 st.session_state["_checked_local_storage_once"] = False
 
@@ -357,36 +427,34 @@ def _blocheaza_sesiune():
 
 
 def render_deblocare():
-    from repositories.setari_repository import SetariRepository
+    st.subheader("🔐 SistemAdmin — Blocare / Deblocare Sistem")
+    parola_blocare = _obtine_parola_blocare_sistem()
 
-    st.subheader("🔐 SistemAdmin — Stare Sesiune & Deblocare")
-    setari = SetariRepository.get_setari()
-    parola_salvata = str(setari.get("pass") or "").strip()
-
-    if not parola_salvata:
+    if not parola_blocare:
         st.warning(
-            "⚠️ Nu există nicio parolă configurată în baza de date (`setari.pass`). "
+            "⚠️ Nu există nicio parolă de blocare/deblocare configurată în baza de date (`parola_blocare_sistem`). "
             "Poți seta una în **SistemAdmin → Setări**."
         )
 
     if st.session_state.get("is_unlocked", False):
-        st.success("🔓 **Sesiune activă și deblocată** — Ai acces complet pe această sesiune.")
+        st.success("🔓 **Sistem deblocat** — Ai acces la elementele protejate pe această sesiune.")
         st.button(
             "🔒 Blochează elementele protejate",
             type="primary",
             on_click=_blocheaza_sesiune,
         )
     else:
-        st.info("🔒 **Elemente protejate blocate** — Introdu parola pentru a debloca.")
+        st.info("🔒 **Elemente protejate blocate** — Introdu parola de blocare/deblocare pentru a debloca.")
         with st.form("form_deblocare_admin", clear_on_submit=True):
-            parola_introdusa = st.text_input("Parolă administrator", type="password")
+            parola_introdusa = st.text_input("Parolă blocare / deblocare sistem", type="password")
             submit_unlock = st.form_submit_button("🔓 Deblochează", type="primary")
             if submit_unlock:
-                if not parola_salvata:
-                    st.error("Nu este definită o parolă în Setări.")
-                elif parola_introdusa == parola_salvata:
+                if not parola_blocare:
+                    st.error("Nu este definită o parolă de blocare/deblocare în Setări.")
+                elif parola_introdusa == parola_blocare:
                     st.session_state["is_unlocked"] = True
                     st.session_state["preturi_deblocate"] = True
+                    st.rerun()
                 else:
                     st.error("❌ Parolă incorectă!")
 
@@ -420,7 +488,6 @@ def render_import_date_masini():
             options=list(MODURI_CONFLICT_MASINA),
             index=0,
             key="sysadm_import_mod_conflict",
-            help="'sar' = nu suprascrie; 'eroare' = oprește; 'actualizeaza' = actualizează parametrii și adaugă lipsurile; 'nou' = inserează separat.",
         )
 
     uploaded_json = st.file_uploader("Încarcă fișier JSON (.json)", type=["json"], key="sysadm_import_file")
@@ -432,15 +499,7 @@ def render_import_date_masini():
 
     if "sysadm_import_json_txt" not in st.session_state:
         st.session_state["sysadm_import_json_txt"] = json.dumps(
-            {
-                "masina": {
-                    "denumire": "Presă hidraulică Bussmann HP M 100 / HPM 100 (100 tf)",
-                    "tip_masina": "W. Bussmann KG. München — HP M 100 / HPM 100",
-                    "serie": "Fabr. 0291 (1955)",
-                    "parametri_tehnici": {"Forță maximă presare": "100 t", "Cursă berbec": "400 mm"},
-                },
-                "structura": [],
-            },
+            {"masina": {"denumire": "", "tip_masina": "", "serie": "", "parametri_tehnici": {}}, "structura": []},
             ensure_ascii=False,
             indent=2,
         )
@@ -469,6 +528,125 @@ def render_import_date_masini():
             st.error(f"⚠️ Eroare la import: {exc}")
 
 
+# ---------------------------------------------------------
+# BARA DE CONTEXT: BUTOANE DINAMICE FIRMĂ & UTILAJ (FĂRĂ "SCHIMBĂ CONTEXT")
+# ---------------------------------------------------------
+
+@st.cache_data(ttl=120)
+def _incarca_firme_context_db() -> list[dict]:
+    from config import db_cursor
+    with db_cursor() as cur:
+        cur.execute("SELECT id, nume_firma FROM firme ORDER BY nume_firma ASC, id ASC")
+        rows = cur.fetchall() or []
+    return [dict(r) if not isinstance(r, dict) else r for r in rows]
+
+
+@st.cache_data(ttl=120)
+def _incarca_utilaje_context_db(firma_id: int | None) -> list[dict]:
+    from config import db_cursor
+    with db_cursor() as cur:
+        if firma_id is not None:
+            cur.execute(
+                """
+                SELECT id, denumire, firma_id
+                FROM masini
+                WHERE firma_id = %s
+                ORDER BY denumire ASC, id ASC
+                """,
+                (int(firma_id),),
+            )
+        else:
+            cur.execute("SELECT id, denumire, firma_id FROM masini ORDER BY denumire ASC, id ASC")
+        rows = cur.fetchall() or []
+    return [dict(r) if not isinstance(r, dict) else r for r in rows]
+
+
+def _render_bara_context_dinamica() -> None:
+    firme = _incarca_firme_context_db()
+    firma_id_ctx = st.session_state.get("ctx_firma_id")
+    utilaj_id_ctx = st.session_state.get("ctx_utilaj_id")
+
+    firma_map = {int(f["id"]): str(f["nume_firma"]) for f in firme}
+    if firma_id_ctx is not None and int(firma_id_ctx) not in firma_map:
+        firma_id_ctx = None
+        st.session_state["ctx_firma_id"] = None
+
+    utilaje = _incarca_utilaje_context_db(int(firma_id_ctx) if firma_id_ctx is not None else None)
+    utilaj_map = {int(m["id"]): str(m["denumire"]) for m in utilaje}
+    if utilaj_id_ctx is not None and int(utilaj_id_ctx) not in utilaj_map:
+        utilaj_id_ctx = None
+        st.session_state["ctx_utilaj_id"] = None
+
+    lbl_firma = f"🏢 {firma_map[int(firma_id_ctx)]}" if firma_id_ctx is not None else "🏢 Toate firmele"
+    lbl_utilaj = f"⚙️ {utilaj_map[int(utilaj_id_ctx)]}" if utilaj_id_ctx is not None else "⚙️ Toate utilajele"
+
+    st.markdown('<div class="nexind-context-wrap">', unsafe_allow_html=True)
+    c_lbl, c_f, c_dot, c_u = st.columns([1.2, 2.2, 0.15, 2.4], vertical_alignment="center")
+    c_lbl.markdown('<span class="nexind-context-caption">Context activ:</span>', unsafe_allow_html=True)
+
+    with c_f:
+        if hasattr(st, "popover"):
+            with st.popover(lbl_firma, use_container_width=True):
+                opt_f = [None] + [int(f["id"]) for f in firme]
+                sel_f = st.radio(
+                    "Firmă",
+                    options=opt_f,
+                    index=opt_f.index(int(firma_id_ctx)) if firma_id_ctx is not None and int(firma_id_ctx) in opt_f else 0,
+                    format_func=lambda fid: "Toate firmele" if fid is None else firma_map.get(fid, f"#{fid}"),
+                    key="ctx_radio_firma",
+                )
+                if sel_f != firma_id_ctx:
+                    st.session_state["ctx_firma_id"] = sel_f
+                    st.session_state["ctx_utilaj_id"] = None
+                    st.rerun()
+        else:
+            opt_f = [None] + [int(f["id"]) for f in firme]
+            sel_f = st.selectbox(
+                lbl_firma,
+                options=opt_f,
+                index=opt_f.index(int(firma_id_ctx)) if firma_id_ctx is not None and int(firma_id_ctx) in opt_f else 0,
+                format_func=lambda fid: "Toate firmele" if fid is None else firma_map.get(fid, f"#{fid}"),
+                key="ctx_sel_firma_fallback",
+                label_visibility="collapsed",
+            )
+            if sel_f != firma_id_ctx:
+                st.session_state["ctx_firma_id"] = sel_f
+                st.session_state["ctx_utilaj_id"] = None
+                st.rerun()
+
+    c_dot.markdown("•")
+
+    with c_u:
+        if hasattr(st, "popover"):
+            with st.popover(lbl_utilaj, use_container_width=True):
+                opt_u = [None] + [int(m["id"]) for m in utilaje]
+                sel_u = st.radio(
+                    "Utilaj",
+                    options=opt_u,
+                    index=opt_u.index(int(utilaj_id_ctx)) if utilaj_id_ctx is not None and int(utilaj_id_ctx) in opt_u else 0,
+                    format_func=lambda mid: "Toate utilajele" if mid is None else utilaj_map.get(mid, f"#{mid}"),
+                    key="ctx_radio_utilaj",
+                )
+                if sel_u != utilaj_id_ctx:
+                    st.session_state["ctx_utilaj_id"] = sel_u
+                    st.rerun()
+        else:
+            opt_u = [None] + [int(m["id"]) for m in utilaje]
+            sel_u = st.selectbox(
+                lbl_utilaj,
+                options=opt_u,
+                index=opt_u.index(int(utilaj_id_ctx)) if utilaj_id_ctx is not None and int(utilaj_id_ctx) in opt_u else 0,
+                format_func=lambda mid: "Toate utilajele" if mid is None else utilaj_map.get(mid, f"#{mid}"),
+                key="ctx_sel_utilaj_fallback",
+                label_visibility="collapsed",
+            )
+            if sel_u != utilaj_id_ctx:
+                st.session_state["ctx_utilaj_id"] = sel_u
+                st.rerun()
+
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
 MENIU_STRUCTURA = {
     "📈 0. DashBoard": {
         "✅ De făcut & Teren": ("pages.de_facut", "render_de_facut"),
@@ -491,7 +669,7 @@ MENIU_STRUCTURA = {
     "💼 3. Oferte & Comercial": {
         "💼 Oferte de preț": ("pages.oferte", "render_oferte"),
         "📜 Istoric Oferte & Comenzi": ("pages.istoric_oferte_comenzi", "render_istoric_oferte_comenzi"),
-        "🧮 Calculator Prețuri Vânzare": ("pages.simulator_preturi", "render_simulator_preturi"),
+        "🧮 Simulator Prețuri Vânzare": ("pages.simulator_preturi", "render_simulator_preturi"),
         "📦 Comenzi (Furnizori & Clienți)": ("pages.comenzi", "render_comenzi"),
     },
     "📦 4. Nomenclatoare & Stocuri": {
@@ -512,39 +690,65 @@ CATEGORII_LISTA = list(MENIU_STRUCTURA.keys())
 
 if not _asigura_autentificare_sesiune():
     st.stop()
-    
+
+verifica_si_cere_curs_bnr_post_login()
+
 c_title, c_logout = st.columns([5.2, 0.8], vertical_alignment="center")
 with c_title:
     st.title("🛠️ NexInd CMMS")
 with c_logout:
     st.button("🚪 Log off", use_container_width=True, key="btn_app_log_off", on_click=_log_off)
 
-from utils.ui_context_bar import render_bara_context_global
-render_bara_context_global()
+_render_bara_context_dinamica()
 
 st.markdown("---")
 
 if st.session_state.get("nav_categorie_principala") not in CATEGORII_LISTA:
     st.session_state["nav_categorie_principala"] = CATEGORII_LISTA[0]
 
-col_cat, col_sub = st.columns([1.3, 1.7])
-with col_cat:
-    categorie_sel = st.selectbox(
+st.markdown('<div class="nexind-nav-label">Meniu Principal</div>', unsafe_allow_html=True)
+if hasattr(st, "pills"):
+    categorie_sel = st.pills(
         "Meniu Principal",
         options=CATEGORII_LISTA,
+        selection_mode="single",
         key="nav_categorie_principala",
-    )
+        label_visibility="collapsed",
+    ) or CATEGORII_LISTA[0]
+else:
+    cols_cat = st.columns(len(CATEGORII_LISTA))
+    for idx, cat in enumerate(CATEGORII_LISTA):
+        activ = st.session_state["nav_categorie_principala"] == cat
+        if cols_cat[idx].button(
+            cat,
+            key=f"btn_cat_{idx}",
+            type="primary" if activ else "secondary",
+            use_container_width=True,
+        ):
+            st.session_state["nav_categorie_principala"] = cat
+            st.rerun()
+    categorie_sel = st.session_state["nav_categorie_principala"]
 
 submeniuri = MENIU_STRUCTURA[categorie_sel]
 submeniuri_lista = list(submeniuri.keys())
 if st.session_state.get("nav_submeniu_activ") not in submeniuri_lista:
     st.session_state["nav_submeniu_activ"] = submeniuri_lista[0]
 
-with col_sub:
+st.markdown('<div class="nexind-nav-label">Sub-modul</div>', unsafe_allow_html=True)
+if hasattr(st, "pills"):
+    submeniu_sel = st.pills(
+        "Sub-modul",
+        options=submeniuri_lista,
+        selection_mode="single",
+        key="nav_submeniu_activ",
+        label_visibility="collapsed",
+    ) or submeniuri_lista[0]
+else:
     submeniu_sel = st.selectbox(
         "Sub-modul",
         options=submeniuri_lista,
         key="nav_submeniu_activ",
+        label_visibility="collapsed",
     )
 
 st.markdown("---")

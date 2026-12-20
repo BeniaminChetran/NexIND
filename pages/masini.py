@@ -1458,8 +1458,17 @@ def render_masini():
     st.subheader("⚙️ Gestiune Mașini / Utilaje")
     _afiseaza_feedback()
 
-    firma_ctx, masina_ctx = get_context_activ()
-    if not firma_ctx:
+    ctx_activ = get_context_activ()
+    if isinstance(ctx_activ, dict):
+        firma_ctx = ctx_activ.get("firma") or ctx_activ.get("firma_ctx") or ctx_activ.get("firma_id")
+        masina_ctx = ctx_activ.get("masina") or ctx_activ.get("masina_ctx") or ctx_activ.get("masina_id")
+    elif isinstance(ctx_activ, (tuple, list)):
+        firma_ctx = ctx_activ[0] if len(ctx_activ) > 0 else None
+        masina_ctx = ctx_activ[1] if len(ctx_activ) > 1 else None
+    else:
+        firma_ctx, masina_ctx = None, None
+
+    if firma_ctx is None or str(firma_ctx).strip() == "":
         st.info("ℹ️ Selectează o firmă din **Bara de context globală** de sus pentru a vedea sau gestiona utilajele.")
         return
 
@@ -1468,11 +1477,15 @@ def render_masini():
         st.warning("⚠️ Nu există firme înregistrate în baza de date.")
         return
 
-    firma_ctx_norm = firma_ctx.strip().lower()
+    firma_ctx_str = str(firma_ctx).strip()
+    firma_ctx_norm = firma_ctx_str.lower()
+    firma_ctx_id = int(firma_ctx_str) if firma_ctx_str.isdigit() else (int(firma_ctx) if isinstance(firma_ctx, int) else None)
+
     firma_obj = next(
         (
             f for f in firme_db
-            if str(f.get("nume_firma") or "").strip().lower() == firma_ctx_norm
+            if (firma_ctx_id is not None and f.get("id") is not None and int(f["id"]) == firma_ctx_id)
+            or str(f.get("nume_firma") or "").strip().lower() == firma_ctx_norm
         ),
         None,
     )
@@ -1481,24 +1494,29 @@ def render_masini():
         return
 
     firma_id = int(firma_obj["id"])
-    sel_firma = str(firma_obj.get("nume_firma") or firma_ctx).strip()
+    sel_firma = str(firma_obj.get("nume_firma") or firma_ctx_str).strip()
 
     # Sincronizare opțională cu mașina din contextul global (o singură dată per firmă/mașină)
     activ_key = f"masina_activa_{firma_id}"
     sync_flag_key = f"_masini_ctx_sync_{firma_id}"
-    masina_ctx_norm = (masina_ctx or "").strip().lower()
-    if masina_ctx_norm and st.session_state.get(sync_flag_key) != masina_ctx_norm:
-        masini_firma = MasiniRepository.get_by_firma(firma_id) or []
-        match_m = next(
-            (
-                m for m in masini_firma
-                if str(m.get("denumire") or "").strip().lower() == masina_ctx_norm
-            ),
-            None,
-        )
-        if match_m is not None:
-            st.session_state[activ_key] = int(match_m["id"])
-        st.session_state[sync_flag_key] = masina_ctx_norm
+    if masina_ctx is not None and str(masina_ctx).strip() != "":
+        masina_ctx_str = str(masina_ctx).strip()
+        masina_ctx_norm = masina_ctx_str.lower()
+        masina_ctx_id = int(masina_ctx_str) if masina_ctx_str.isdigit() else (int(masina_ctx) if isinstance(masina_ctx, int) else None)
+
+        if st.session_state.get(sync_flag_key) != masina_ctx_norm:
+            masini_firma = MasiniRepository.get_by_firma(firma_id) or []
+            match_m = next(
+                (
+                    m for m in masini_firma
+                    if (masina_ctx_id is not None and m.get("id") is not None and int(m["id"]) == masina_ctx_id)
+                    or str(m.get("denumire") or "").strip().lower() == masina_ctx_norm
+                ),
+                None,
+            )
+            if match_m is not None:
+                st.session_state[activ_key] = int(match_m["id"])
+            st.session_state[sync_flag_key] = masina_ctx_norm
 
     st.caption(f"Firmă activă din context: **{sel_firma}**")
 

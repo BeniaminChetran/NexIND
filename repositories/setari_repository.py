@@ -1,3 +1,7 @@
+#-------------------------------------------------------------
+#------------ repositories/setari_repository.py --------------
+#-------------------------------------------------------------
+
 import logging
 import streamlit as st
 from config import db_cursor
@@ -29,9 +33,12 @@ DEFAULTS_SETARI = {
     "smtp_pass": "",
     "google_sheet_url": "",
     "locatie_documentatii_gdrive": "",
+    "locatie_oferte_gdrive": "Oferte",
     "email_tehnician": "",
     "cota_tva": 21.0,
     "pass": "",
+    "parola_acces_program": "",
+    "parola_blocare_sistem": "",
     "valabilitate_implicita": "15 zile",
     "termeni_plata_impliciti": "5 zile de la emiterea facturii",
     "intocmit_de_implicit": "Echipa Nexus Industrial",
@@ -58,9 +65,12 @@ _SETARI_COLS = (
     "smtp_pass",
     "google_sheet_url",
     "locatie_documentatii_gdrive",
+    "locatie_oferte_gdrive",
     "email_tehnician",
     "cota_tva",
     "pass",
+    "parola_acces_program",
+    "parola_blocare_sistem",
     "valabilitate_implicita",
     "termeni_plata_impliciti",
     "intocmit_de_implicit",
@@ -87,7 +97,9 @@ def _ensure_setari_schema_once() -> bool:
                 ADD COLUMN IF NOT EXISTS email_1 VARCHAR(150) DEFAULT '',
                 ADD COLUMN IF NOT EXISTS email_2 VARCHAR(150) DEFAULT '',
                 ADD COLUMN IF NOT EXISTS locatie_documentatii_gdrive TEXT DEFAULT '',
-                ADD COLUMN IF NOT EXISTS locatie_oferte_gdrive TEXT DEFAULT ''                
+                ADD COLUMN IF NOT EXISTS locatie_oferte_gdrive TEXT DEFAULT '',
+                ADD COLUMN IF NOT EXISTS parola_acces_program TEXT DEFAULT '',
+                ADD COLUMN IF NOT EXISTS parola_blocare_sistem TEXT DEFAULT ''
                 """
             )
         return True
@@ -110,6 +122,9 @@ def _normalizeaza_setari_payload(existing: dict, data: dict) -> dict:
 
     for contact_key in ("telefon_1", "telefon_2", "email_1", "email_2", "locatie_documentatii_gdrive"):
         merged[contact_key] = str(merged.get(contact_key) or "").strip()
+
+    merged["parola_acces_program"] = str(merged.get("parola_acces_program") or "").strip()
+    merged["parola_blocare_sistem"] = str(merged.get("parola_blocare_sistem") or "").strip()
 
     if merged.get("clauze_subsol_implicite") is None:
         merged["clauze_subsol_implicite"] = DEFAULT_CLAUZE_SUBSOL
@@ -152,15 +167,36 @@ class SetariRepository(BaseRepository):
         _goleste_cache_setari()
         logger.info("Setările au fost salvate în baza de date.")
 
-    @classmethod
-    def update_pass(cls, noua_parola: str) -> None:
+    @staticmethod
+    def update_pass_acces(parola: str) -> None:
         _ensure_setari_schema_once()
-        with db_cursor() as cur:
-            cur.execute("SELECT COUNT(*) AS cnt FROM setari")
-            row = cur.fetchone()
-            if not row or int(row.get("cnt", 0)) == 0:
-                cur.execute("INSERT INTO setari (pass) VALUES (%s)", (noua_parola,))
+        val = str(parola or "").strip()
+        with db_cursor() as c:
+            c.execute("SELECT COUNT(*) AS cnt FROM setari")
+            row = c.fetchone() or {}
+            cnt = int(row["cnt"] if isinstance(row, dict) else row[0])
+            if cnt == 0:
+                c.execute("INSERT INTO setari (parola_acces_program) VALUES (%s)", (val,))
             else:
-                cur.execute("UPDATE setari SET pass = %s", (noua_parola,))
+                c.execute("UPDATE setari SET parola_acces_program = %s", (val,))
         _goleste_cache_setari()
-        logger.info("Parola a fost actualizată în setări.")
+
+    @staticmethod
+    def update_pass_blocare(parola: str) -> None:
+        _ensure_setari_schema_once()
+        val = str(parola or "").strip()
+        with db_cursor() as c:
+            c.execute("SELECT COUNT(*) AS cnt FROM setari")
+            row = c.fetchone() or {}
+            cnt = int(row["cnt"] if isinstance(row, dict) else row[0])
+            if cnt == 0:
+                c.execute(
+                    "INSERT INTO setari (parola_blocare_sistem, pass) VALUES (%s, %s)",
+                    (val, val),
+                )
+            else:
+                c.execute(
+                    "UPDATE setari SET parola_blocare_sistem = %s, pass = %s",
+                    (val, val),
+                )
+        _goleste_cache_setari()
