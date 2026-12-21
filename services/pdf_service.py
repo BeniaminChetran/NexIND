@@ -59,10 +59,10 @@ FONT_REG, FONT_BOLD = inregistreaza_fonturi()
 def _gaseste_sigla_nexind() -> str | None:
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     candidati = [
-        os.path.join(base_dir, "Nexind_android.jpg"),
-        os.path.join(base_dir, "Nexind_android.png"),
-        "Nexind_android.jpg",
-        "Nexind_android.png",
+        os.path.join(base_dir, "NexInd_banner.jpg"),
+        os.path.join(base_dir, "NexInd_banner.png"),
+        "NexInd_banner.jpg",
+        "NexInd_banner.png",
     ]
     for c in candidati:
         if os.path.exists(c):
