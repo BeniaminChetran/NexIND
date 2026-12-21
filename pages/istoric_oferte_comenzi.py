@@ -21,7 +21,7 @@ from services.oferte_constants import (
     STATUS_SALVATA,
     STATUS_TRIMISA,
 )
-from utils.context_selectie import aplica_context_la_tab
+from utils.context_selectie import get_context_activ
 
 STATUS_DEFAULT = "-- Alege status--"
 STATUS_ISTORIC_OPTIUNI = [
@@ -121,6 +121,7 @@ def _cb_schimba_status_oferta(oferta_id: int, select_key: str) -> None:
     st.session_state[_SEL_OID_KEY] = int(oferta_id)
     try:
         updated = OferteRepository.update_status(oferta_id, status_nou)
+        OferteRepository.clear_cache()
         _construieste_df_istoric_oferte.clear()
         if updated == 0:
             _set_msg("warning", f"⚠️ Oferta #{oferta_id} nu a fost găsită în DB (0 rânduri actualizate).")
@@ -169,7 +170,7 @@ def _cb_deschide_in_oferte(oferta_id: int) -> None:
     st.session_state["oferta_2_disc_pct"] = float(rec.get("discount_pct") or 0.0)
     st.session_state["oferta_2_disc_val"] = float(rec.get("discount_val") or 0.0)
     if rec.get("cota_tva_pct") is not None:
-        st.session_state["oferta_2_tva_pct"] = float(rec["cota_tva_pct"])
+        st.session_state["oferta_2_tva_pct"] = float(rec.get("cota_tva_pct"))
 
     st.session_state["oferta_pdf_bytes"] = None
     st.session_state["oferta_pdf_deschis"] = False
@@ -237,10 +238,8 @@ def _dialog_filtre_avansate() -> None:
 
 
 def _render_tab_istoric_oferte() -> None:
-    firme_map, masini_rows = _get_firme_si_masini()
+    firme_map, _ = _get_firme_si_masini()
 
-    st.session_state.setdefault("ist_of_firma", "Toate firmele")
-    st.session_state.setdefault("ist_of_masina", "Toate utilajele")
     st.session_state.setdefault("ist_of_status", STATUS_DEFAULT)
     st.session_state.setdefault("ist_of_cautare", "")
     st.session_state.setdefault("ist_of_use_dates", False)
@@ -249,28 +248,13 @@ def _render_tab_istoric_oferte() -> None:
     st.session_state.setdefault("ist_of_limit", 150)
     st.session_state.setdefault(_EXP_OPEN_KEY, False)
 
-    opt_firme = ["Toate firmele"] + sorted(firme_map.keys())
-    opt_masini_all = ["Toate utilajele"] + sorted({
-        str(m.get("denumire") or "").strip()
-        for m in masini_rows
-        if str(m.get("denumire") or "").strip()
-    })
-
-    aplica_context_la_tab(
-        tab_prefix="ist_of",
-        optiuni_firme=opt_firme,
-        default_firma="Toate firmele",
-        key_firma="ist_of_firma",
-        optiuni_masini=opt_masini_all,
-        default_masina="Toate utilajele",
-        key_masina="ist_of_masina",
-        sincronizeaza_la_schimbare=True,
-    )
-
-    sel_firma = st.session_state.get("ist_of_firma", "Toate firmele")
-    sel_masina = st.session_state.get("ist_of_masina", "Toate utilajele")
+    ctx_firma, ctx_firma_id, ctx_masina, ctx_masina_id, _ = get_context_activ()
+    sel_firma = str(ctx_firma or "").strip() or "Toate firmele"
+    sel_masina = str(ctx_masina or "").strip() or "Toate utilajele"
     firma_obj = firme_map.get(sel_firma)
-    fid = firma_obj.get("id") if firma_obj else None
+    fid = ctx_firma_id if ctx_firma_id is not None else (firma_obj.get("id") if firma_obj else None)
+
+    st.caption(f"Context activ: **{sel_firma}** / **{sel_masina}**")
 
     c_top1, c_top2, c_top3, c_top4 = st.columns([2.2, 1.5, 1.0, 1.0], vertical_alignment="bottom")
     with c_top1:

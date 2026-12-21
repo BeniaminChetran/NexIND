@@ -295,8 +295,12 @@ def _sterge_raport_callback(kind: str, rid: int, selector_key: str) -> None:
     try:
         if kind == "electronica":
             ReparatiiElectroniceRepository.delete(int(rid))
+            if hasattr(ReparatiiElectroniceRepository.get_all, "clear"):
+                ReparatiiElectroniceRepository.get_all.clear()
         else:
             ReparatiiRepository.delete(int(rid))
+            if hasattr(ReparatiiRepository.get_all, "clear"):
+                ReparatiiRepository.get_all.clear()
         st.session_state.pop(selector_key, None)
         st.session_state.pop(f"hist_pdf_cache_{kind}_{rid}", None)
         st.session_state["hist_flash_msg"] = ("success", f"Raportul #{rid} a fost șters.")
@@ -793,6 +797,8 @@ def _render_sectiune_electronica(
                 }
                 try:
                     ReparatiiElectroniceRepository.update(rid, payload)
+                    if hasattr(ReparatiiElectroniceRepository.get_all, "clear"):
+                        ReparatiiElectroniceRepository.get_all.clear()
                     _actualizeaza_data_creare("reparatii_electronice", rid, datetime.combine(data_zi, data_dt.time()))
                     if sync_piese and comp_curente:
                         sincronizeaza_componente_in_piese_generale(
