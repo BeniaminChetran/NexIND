@@ -149,17 +149,25 @@ def _rezolva_context_firma_masina(
     masini_db: list[dict[str, Any]],
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str]:
     init_context_selectie()
+    ctx_firma_id = st.session_state.get("ctx_firma_id")
+    ctx_utilaj_id = st.session_state.get("ctx_utilaj_id")
     ctx_firma = str(st.session_state.get("ctx_firma") or "").strip()
     ctx_masina = str(st.session_state.get("ctx_masina") or "").strip()
 
-    firma_obj = (
-        next(
+    firma_obj = None
+    # 1. Prioritate: ctx_firma_id din contextul global (app.py)
+    if ctx_firma_id is not None:
+        firma_obj = next(
+            (f for f in firme_db if f.get("id") is not None and int(f["id"]) == int(ctx_firma_id)),
+            None,
+        )
+    # 2. Fallback: ctx_firma (nume)
+    if firma_obj is None and ctx_firma:
+        firma_obj = next(
             (f for f in firme_db if str(f.get("nume_firma") or "").strip().lower() == ctx_firma.lower()),
             None,
         )
-        if ctx_firma
-        else None
-    )
+    # 3. Fallback final doar dacă nu este selectat nimic
     if firma_obj is None and firme_db:
         firma_obj = firme_db[0]
 
@@ -167,14 +175,19 @@ def _rezolva_context_firma_masina(
     masini_firma = [
         m for m in masini_db if str(m.get("denumire") or "").strip() and (fid is None or m.get("firma_id") == fid)
     ]
-    masina_obj = (
-        next(
+
+    masina_obj = None
+    if ctx_utilaj_id is not None:
+        masina_obj = next(
+            (m for m in masini_firma if m.get("id") is not None and int(m["id"]) == int(ctx_utilaj_id)),
+            None,
+        )
+    if masina_obj is None and ctx_masina:
+        masina_obj = next(
             (m for m in masini_firma if str(m.get("denumire") or "").strip().lower() == ctx_masina.lower()),
             None,
         )
-        if ctx_masina
-        else None
-    )
+
     masina_selectata = str(masina_obj.get("denumire") or "").strip() if masina_obj else OPT_FARA_MASINA
     return firma_obj, masina_obj, masina_selectata
 
@@ -296,6 +309,8 @@ def _cb_incarca_oferta_selectata() -> None:
 
     nume_firma = str(rec.get("nume_firma") or "").strip()
     mas_rec = str(rec.get("masina") or "").strip()
+    if rec.get("firma_id") is not None:
+        st.session_state["ctx_firma_id"] = int(rec["firma_id"])
     seteaza_context_selectie(
         firma=nume_firma or None,
         masina=mas_rec if (mas_rec and mas_rec != OPT_FARA_MASINA) else None,
@@ -671,8 +686,6 @@ def _proceseaza_salvare_si_actiune(**kwargs: Any) -> None:
         st.session_state["oferta_msg_info"] = ("error", f"⚠️ Eroare PDF: {exc}")
 
 
-
-
 def _afiseaza_pdf_nativ(pdf_bytes: bytes, nume_fisier: str) -> None:
     import base64
     from pathlib import Path
@@ -727,15 +740,17 @@ def _afiseaza_pdf_nativ(pdf_bytes: bytes, nume_fisier: str) -> None:
         """
         components.html(html, height=0, width=0)
 
-    # 3) Buton nativ Streamlit (gest real al utilizatorului)
-    st.download_button(
-        label=f"📥 Descarcă {nume_curat}",
-        data=pdf_bytes,
-        file_name=nume_curat,
-        mime="application/pdf",
-        key=f"dl_pdf_oferta_{trigger_id}",
-        use_container_width=True,
-    )
+    # 3) Buton nativ Streamlit (ascuns temporar din UI, funcția rămâne disponibilă)
+    afiseaza_buton_descarcare = False
+    if afiseaza_buton_descarcare:
+        st.download_button(
+            label=f"📥 Descarcă {nume_curat}",
+            data=pdf_bytes,
+            file_name=nume_curat,
+            mime="application/pdf",
+            key=f"dl_pdf_oferta_{trigger_id}",
+            use_container_width=True,
+        )
     if cale_downloads:
         st.caption(f"Salvat și local în: `{cale_downloads}`")
 

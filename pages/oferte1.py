@@ -93,19 +93,6 @@ def _get_curs_bnr_cached() -> float | None:
     return fetch_curs_bnr_live()
 
 
-def obtine_curs_bnr() -> float | None:
-    """Compatibilitate cu importul din Calculator Prețuri Vânzare."""
-    curs = _get_curs_bnr_cached()
-    if curs and float(curs) > 0:
-        return float(curs)
-    curs_state = st.session_state.get("oferta_2_curs_valutar")
-    try:
-        val = float(curs_state)
-        return val if val > 0 else None
-    except (TypeError, ValueError):
-        return None
-
-
 @st.cache_data(ttl=DATE_PAGINA_CACHE_TTL_SEC)
 def _get_date_initiale_pagina() -> tuple[list[dict[str, Any]], list[dict[str, Any]], float]:
     firme_db = FirmeRepository.get_all() or []
@@ -682,23 +669,29 @@ def _proceseaza_salvare_si_actiune(**kwargs: Any) -> None:
             st.session_state["oferta_msg_info"] = None
     except Exception as exc:
         st.session_state["oferta_msg_info"] = ("error", f"⚠️ Eroare PDF: {exc}")
-       
+
+
+
+
 def _afiseaza_pdf_nativ(pdf_bytes: bytes, nume_fisier: str) -> None:
     import base64
+    from pathlib import Path
+
     nume_curat = str(nume_fisier or NUME_FISIER_PDF_IMPLICIT).replace("\\", "").replace('"', "").replace("'", "")
     trigger_id = int(st.session_state.get("oferta_pdf_trigger_tab", 0))
 
-    # Buton nativ Streamlit (gest real al utilizatorului -> descarcă în Downloads -> Firefox deschide tab nou)
-    st.download_button(
-        label=f"📥 Deschide / Descarcă {nume_curat} în tab nou",
-        data=pdf_bytes,
-        file_name=nume_curat,
-        mime="application/pdf",
-        key=f"dl_pdf_oferta_{trigger_id}",
-        use_container_width=True,
-    )
+    # 1) Scriem PDF-ul și în ~/Downloads (dacă există), la fel ca la activități/istoric/reparații
+    cale_downloads = None
+    try:
+        dl_dir = Path.home() / "Downloads"
+        if dl_dir.exists() and dl_dir.is_dir():
+            target = dl_dir / nume_curat
+            target.write_bytes(pdf_bytes)
+            cale_downloads = str(target)
+    except Exception:
+        cale_downloads = None
 
-    # Încercare o singură dată per generare (fără window.open, deci fără banner pop-up blocat)
+    # 2) Auto-descărcare o singură dată per generare (fără window.open, fără banner pop-up blocat)
     last_auto = int(st.session_state.get("oferta_pdf_last_auto_dl", -1))
     if last_auto != trigger_id:
         st.session_state["oferta_pdf_last_auto_dl"] = trigger_id
@@ -706,24 +699,47 @@ def _afiseaza_pdf_nativ(pdf_bytes: bytes, nume_fisier: str) -> None:
         html = f"""
         <script>
           (function() {{
-            const b64 = "{b64}";
-            const bin = atob(b64);
-            const arr = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-            const blob = new Blob([arr], {{ type: "application/pdf" }});
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = "{nume_curat}";
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            setTimeout(() => URL.revokeObjectURL(url), 60000);
+            try {{
+              const b64 = "{b64}";
+              const bin = atob(b64);
+              const arr = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+              const blob = new Blob([arr], {{ type: "application/pdf" }});
+              const url = URL.createObjectURL(blob);
+
+              // Încercăm descărcarea prin link în documentul părinte (dacă same-origin), altfel în iframe
+              let doc = document;
+              try {{
+                if (window.parent && window.parent.document) doc = window.parent.document;
+              }} catch (e) {{}}
+
+              const a = doc.createElement("a");
+              a.href = url;
+              a.download = "{nume_curat}";
+              a.rel = "noopener";
+              doc.body.appendChild(a);
+              a.click();
+              doc.body.removeChild(a);
+              setTimeout(() => URL.revokeObjectURL(url), 60000);
+            }} catch (err) {{}}
           }})();
         </script>
         """
         components.html(html, height=0, width=0)
 
+    # 3) Buton nativ Streamlit (gest real al utilizatorului)
+    st.download_button(
+        label=f"📥 Descarcă {nume_curat}",
+        data=pdf_bytes,
+        file_name=nume_curat,
+        mime="application/pdf",
+        key=f"dl_pdf_oferta_{trigger_id}",
+        use_container_width=True,
+    )
+    if cale_downloads:
+        st.caption(f"Salvat și local în: `{cale_downloads}`")
+
+    # 4) Viewer PDF integrat
     if hasattr(st, "pdf"):
         try:
             st.pdf(pdf_bytes, height=780, key=f"pdf_viewer_{nume_curat}_{trigger_id}")
