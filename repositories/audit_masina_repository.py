@@ -179,31 +179,48 @@ class AuditMasinaRepository:
                 except Exception:
                     pass
 
-    @staticmethod
-    def gaseste_sau_creeaza_firma_incompleta(nume_firma: str) -> tuple[int | None, bool]:
-        nume = str(nume_firma or "").strip()
-        if not nume:
-            return None, False
 
-        AuditMasinaRepository._asigura_coloana_incomplet_pe_tabele()
-        with db_cursor() as c:
+    @staticmethod
+    def gaseste_sau_creeaza_firma_incompleta(nume_firma: str) -> tuple[int, bool]:
+        """Returnează (firma_id, a_fost_creata)."""
+        nume = (nume_firma or "").strip()
+        if not nume:
+            raise ValueError("Numele firmei nu poate fi gol.")
+
+        with db_cursor(commit=True) as c:
             c.execute(
                 "SELECT id FROM firme WHERE LOWER(TRIM(nume_firma)) = LOWER(%s) LIMIT 1",
                 (nume,),
             )
             row = c.fetchone()
             if row:
-                return int(row["id"] if isinstance(row, dict) else row[0]), False
+                return int(row[0]), False
 
+            placeholder = "---"
             try:
+                c.execute("SAVEPOINT sp_insert_firma")
                 c.execute(
-                    "INSERT INTO firme (nume_firma, incomplet) VALUES (%s, TRUE) RETURNING id",
-                    (nume,),
+                    """
+                    INSERT INTO firme (nume_firma, nume_persoana, email, incomplet)
+                    VALUES (%s, %s, %s, TRUE)
+                    RETURNING id
+                    """,
+                    (nume, placeholder, placeholder),
                 )
+                firma_id = int(c.fetchone()[0])
+                c.execute("RELEASE SAVEPOINT sp_insert_firma")
+                return firma_id, True
             except Exception:
-                c.execute("INSERT INTO firme (nume_firma) VALUES (%s) RETURNING id", (nume,))
-            r_new = c.fetchone()
-            return int(r_new["id"] if isinstance(r_new, dict) else r_new[0]), True
+                c.execute("ROLLBACK TO SAVEPOINT sp_insert_firma")
+                c.execute(
+                    """
+                    INSERT INTO firme (nume_firma, nume_persoana, email)
+                    VALUES (%s, %s, %s)
+                    RETURNING id
+                    """,
+                    (nume, placeholder, placeholder),
+                )
+                return int(c.fetchone()[0]), True
 
     @staticmethod
     def gaseste_sau_creeaza_masina_incompleta(
