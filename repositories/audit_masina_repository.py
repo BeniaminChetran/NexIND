@@ -5,9 +5,13 @@
 from __future__ import annotations
 
 from datetime import date
+import importlib
 import json
+import logging
 from typing import Any
 from config import db_cursor
+
+logger = logging.getLogger("NexIndCMMS.AuditMasinaRepository")
 
 DOMENII_AUDIT_IMPLICITE = [
     {"domeniu": "1. Mecanică generală și ghidaje", "stare": "Bună", "risc": "Scăzut", "observatie": ""},
@@ -39,10 +43,6 @@ TEXT_OPTIUNEA_B_IMPLICIT = (
 
 
 def curata_linii_hash(text: Any) -> str:
-    """
-    Elimină rândurile goale lăsate intenționat în timpul scrierii și normalizează
-    fiecare element astfel încât să înceapă curat cu '# '.
-    """
     if not text:
         return ""
     rezultat: list[str] = []
@@ -141,8 +141,33 @@ def _parse_date_json(raw_j: Any) -> dict[str, Any]:
             if isinstance(parsed, dict):
                 return parsed
         except Exception:
-            pass
+            logger.warning("Nu s-a putut parsa date_json pentru audit; se folosește payload implicit.")
     return payload_audit_implicit()
+
+
+def _extract_id(row: Any) -> int | None:
+    if not row:
+        return None
+    val = row["id"] if isinstance(row, dict) else row[0]
+    return int(val) if val is not None else None
+
+
+def _invalideaza_cache_entitati(firme: bool = False, masini: bool = False) -> None:
+    targets: list[tuple[str, str, str]] = []
+    if firme:
+        targets.append(("repositories.firme_repository", "FirmeRepository", "get_all"))
+    if masini:
+        targets.append(("repositories.masini_repository", "MasiniRepository", "get_all"))
+    for mod_name, cls_name, fn_name in targets:
+        try:
+            mod = importlib.import_module(mod_name)
+            cls = getattr(mod, cls_name, None)
+            fn = getattr(cls, fn_name, None) if cls else None
+            clear_fn = getattr(fn, "clear", None) if fn else None
+            if callable(clear_fn):
+                clear_fn()
+        except Exception:
+            pass
 
 
 class AuditMasinaRepository:
@@ -176,29 +201,30 @@ class AuditMasinaRepository:
             ):
                 try:
                     c.execute(sql)
-                except Exception:
-                    pass
-
+                except Exception as exc:
+                    logger.warning("Nu s-a putut verifica/adăuga coloana 'incomplet': %s", exc)
 
     @staticmethod
     def gaseste_sau_creeaza_firma_incompleta(nume_firma: str) -> tuple[int, bool]:
-        """Returnează (firma_id, a_fost_creata)."""
         nume = (nume_firma or "").strip()
         if not nume:
             raise ValueError("Numele firmei nu poate fi gol.")
 
-        with db_cursor(commit=True) as c:
+        AuditMasinaRepository._asigura_coloana_incomplet_pe_tabele()
+        placeholder = "---"
+
+        with db_cursor() as c:
             c.execute(
                 "SELECT id FROM firme WHERE LOWER(TRIM(nume_firma)) = LOWER(%s) LIMIT 1",
                 (nume,),
             )
-            row = c.fetchone()
-            if row:
-                return int(row[0]), False
+            existing_id = _extract_id(c.fetchone())
+            if existing_id is not None:
+                return existing_id, False
 
-            placeholder = "---"
-            try:
-                c.execute("SAVEPOINT sp_insert_firma")
+        firma_id: int | None = None
+        try:
+            with db_cursor() as c:
                 c.execute(
                     """
                     INSERT INTO firme (nume_firma, nume_persoana, email, incomplet)
@@ -207,11 +233,10 @@ class AuditMasinaRepository:
                     """,
                     (nume, placeholder, placeholder),
                 )
-                firma_id = int(c.fetchone()[0])
-                c.execute("RELEASE SAVEPOINT sp_insert_firma")
-                return firma_id, True
-            except Exception:
-                c.execute("ROLLBACK TO SAVEPOINT sp_insert_firma")
+                firma_id = _extract_id(c.fetchone())
+        except Exception as exc:
+            logger.warning("Fallback la INSERT firmă incompletă pentru '%s': %s", nume, exc)
+            with db_cursor() as c:
                 c.execute(
                     """
                     INSERT INTO firme (nume_firma, nume_persoana, email)
@@ -220,7 +245,12 @@ class AuditMasinaRepository:
                     """,
                     (nume, placeholder, placeholder),
                 )
-                return int(c.fetchone()[0]), True
+                firma_id = _extract_id(c.fetchone())
+
+        _invalideaza_cache_entitati(firme=True)
+        if firma_id is None:
+            raise RuntimeError(f"Nu s-a putut crea firma '{nume}'.")
+        return firma_id, True
 
     @staticmethod
     def gaseste_sau_creeaza_masina_incompleta(
@@ -235,6 +265,11 @@ class AuditMasinaRepository:
             return None, False
 
         AuditMasinaRepository._asigura_coloana_incomplet_pe_tabele()
+        placeholder = "---"
+        serie_curat = str(model_serie or "").strip() or placeholder
+        loc_curat = str(locatie_sectie or "").strip() or placeholder
+        tip_curat = serie_curat
+
         with db_cursor() as c:
             if firma_id is not None:
                 c.execute(
@@ -246,13 +281,13 @@ class AuditMasinaRepository:
                     "SELECT id FROM masini WHERE LOWER(TRIM(denumire)) = LOWER(%s) LIMIT 1",
                     (den,),
                 )
-            row = c.fetchone()
-            if row:
-                return int(row["id"] if isinstance(row, dict) else row[0]), False
+            existing_id = _extract_id(c.fetchone())
+            if existing_id is not None:
+                return existing_id, False
 
-            serie_curat = str(model_serie or "").strip()
-            loc_curat = str(locatie_sectie or "").strip()
-            try:
+        masina_id: int | None = None
+        try:
+            with db_cursor() as c:
                 c.execute(
                     """
                     INSERT INTO masini (
@@ -262,19 +297,24 @@ class AuditMasinaRepository:
                     VALUES (%s, %s, %s, %s, %s, TRUE, TRUE)
                     RETURNING id
                     """,
-                    (firma_id, den, serie_curat, serie_curat, loc_curat),
+                    (firma_id, den, tip_curat, serie_curat, loc_curat),
                 )
-            except Exception:
+                masina_id = _extract_id(c.fetchone())
+        except Exception as exc:
+            logger.warning("Fallback la INSERT mașină incompletă pentru '%s': %s", den, exc)
+            with db_cursor() as c:
                 c.execute(
                     """
                     INSERT INTO masini (firma_id, denumire, tip_masina, serie, fara_intretinere)
                     VALUES (%s, %s, %s, %s, TRUE)
                     RETURNING id
                     """,
-                    (firma_id, den, serie_curat, serie_curat),
+                    (firma_id, den, tip_curat, serie_curat),
                 )
-            r_new = c.fetchone()
-            return int(r_new["id"] if isinstance(r_new, dict) else r_new[0]), True
+                masina_id = _extract_id(c.fetchone())
+
+        _invalideaza_cache_entitati(masini=True)
+        return masina_id, True
 
     @staticmethod
     def salveaza_sau_actualizeaza_audit(
@@ -330,9 +370,9 @@ class AuditMasinaRepository:
                         int(audit_id),
                     ),
                 )
-                row = c.fetchone()
-                if row:
-                    return int(row["id"] if isinstance(row, dict) else row[0])
+                upd_id = _extract_id(c.fetchone())
+                if upd_id is not None:
+                    return upd_id
 
             c.execute(
                 """
@@ -355,8 +395,10 @@ class AuditMasinaRepository:
                     payload_json,
                 ),
             )
-            row = c.fetchone()
-            return int(row["id"] if isinstance(row, dict) else row[0])
+            new_id = _extract_id(c.fetchone())
+            if new_id is None:
+                raise RuntimeError("Nu s-a putut salva auditul în masini_audituri.")
+            return new_id
 
     @staticmethod
     def seteaza_stare_incomplet(audit_id: int, este_incomplet: bool) -> None:
@@ -374,10 +416,6 @@ class AuditMasinaRepository:
 
     @staticmethod
     def get_ultimul_audit_incomplet() -> dict[str, Any] | None:
-        """
-        Returnează cel mai recent audit lăsat INCOMPLET (util când revii după 60+ minute
-        sau după reinițializarea sesiunii din browser).
-        """
         AuditMasinaRepository.ensure_tables()
         with db_cursor() as c:
             c.execute(
@@ -411,7 +449,7 @@ class AuditMasinaRepository:
                 ORDER BY actualizat_la DESC, id DESC
                 LIMIT %s
                 """,
-                (int(limit),),
+                (max(1, int(limit)),),
             )
             rows = [dict(r) for r in (c.fetchall() or [])]
 
@@ -421,9 +459,6 @@ class AuditMasinaRepository:
 
     @staticmethod
     def get_audituri_pentru_masina(masina_id: int, masina_nume: str = "") -> list[dict[str, Any]]:
-        """
-        Returnează auditurile unei mașini (pentru afișare în fișa mașinii la reparații și întreținere).
-        """
         AuditMasinaRepository.ensure_tables()
         with db_cursor() as c:
             if masina_nume.strip():
